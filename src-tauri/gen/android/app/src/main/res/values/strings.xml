@@ -1,4 +1,5 @@
 <resources>
-    <string name="app_name">"beamlink"</string>
-    <string name="main_activity_title">"beamlink"</string>
+    <string name="app_name">BeamLink</string>
+    <string name="main_activity_title">BeamLink</string>
+    <string name="share_label">Mit BeamLink an PC senden</string>
 </resources>

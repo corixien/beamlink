@@ -46,8 +46,8 @@ fn err(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("{e:#}")
 }
 
-/// Sucht `cloudflared`: `BEAMLINK_CLOUDFLARED`, dann `PATH`, dann der Ort, an den
-/// `winget install Cloudflare.cloudflared` installiert.
+/// Sucht `cloudflared`: `BEAMLINK_CLOUDFLARED`, dann neben der App (mitgeliefert),
+/// dann `PATH`, dann der Ort, an den `winget install Cloudflare.cloudflared` installiert.
 pub fn find_cloudflared() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("BEAMLINK_CLOUDFLARED") {
         let p = PathBuf::from(p);
@@ -56,6 +56,12 @@ pub fn find_cloudflared() -> Option<PathBuf> {
         }
     }
     let exe = if cfg!(windows) { "cloudflared.exe" } else { "cloudflared" };
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        let candidate = dir.join(exe);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join(exe);

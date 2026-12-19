@@ -1,182 +1,60 @@
-:root {
-  font-family: Inter, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 1.5;
-  color-scheme: dark light;
-  --bg: #070b12;
-  --card: #0e1522;
-  --border: #1c2a3d;
-  --text: #e6f1ff;
-  --muted: #7d8da3;
-  --accent: #22d3ee;
-  --ok: #34d399;
-  --warn: #fbbf24;
-  --error: #f87171;
-  color: var(--text);
-  background: radial-gradient(ellipse at top, #0b1a2b 0%, var(--bg) 60%);
-  background-attachment: fixed;
-  -webkit-font-smoothing: antialiased;
+@import "tailwindcss";
+
+@theme {
+  --color-beam-50: #ecfeff;
+  --color-beam-300: #67e8f9;
+  --color-beam-400: #22d3ee;
+  --color-beam-500: #06b6d4;
+  --color-beam-600: #0891b2;
+  --font-sans: Inter, "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f3f6fa;
-    --card: #ffffff;
-    --border: #d6e0ec;
-    --text: #0b1220;
-    --muted: #5b6b80;
-    --accent: #0891b2;
-    background: var(--bg);
-  }
+:root {
+  color-scheme: light dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
 }
 
 body {
   margin: 0;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  @apply bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
 }
 
-.container {
-  max-width: 640px;
-  margin: 0 auto;
-  padding: 24px 16px 48px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+/* Sanftes Leuchten im Hintergrund (nur dunkel) */
+.backdrop-glow {
+  background:
+    radial-gradient(60rem 30rem at 50% -10%, rgb(34 211 238 / 0.14), transparent 70%),
+    radial-gradient(40rem 20rem at 100% 100%, rgb(59 130 246 / 0.08), transparent 70%);
 }
 
-h1 {
-  margin: 8px 0 0;
-  font-size: 2rem;
-  letter-spacing: 0.02em;
+.glow {
+  box-shadow:
+    0 0 0 1px rgb(34 211 238 / 0.25),
+    0 0 32px rgb(34 211 238 / 0.18);
 }
 
-.accent {
-  color: var(--accent);
-  text-shadow: 0 0 18px rgba(34, 211, 238, 0.55);
+.text-glow {
+  text-shadow: 0 0 18px rgb(34 211 238 / 0.55);
 }
 
-.subtitle {
-  margin: 0;
-  color: var(--muted);
-}
-
-.card {
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  padding: 16px;
-  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.04), 0 8px 30px rgba(0, 0, 0, 0.25);
-}
-
-.card h3 {
-  margin: 0 0 12px;
-  font-size: 1rem;
-  color: var(--accent);
-}
-
-dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 4px 16px;
-  margin: 0 0 12px;
-}
-
-dt {
-  color: var(--muted);
-}
-
-dd {
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.mono {
-  font-family: "JetBrains Mono", Consolas, monospace;
-  font-size: 0.85rem;
-}
-
-.ticket {
+.qr svg {
   width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  background: transparent;
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px;
-  margin-bottom: 12px;
-  word-break: break-all;
+  height: auto;
+  display: block;
+  border-radius: 0.75rem;
 }
 
-.row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
+/* Android: Abstand zu Statusleiste und Gestenleiste (Edge-to-Edge) */
+.safe-top {
+  padding-top: max(env(safe-area-inset-top), 0.75rem);
 }
-
-label {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  color: var(--muted);
-}
-
-select,
-button {
-  font: inherit;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--card);
-  color: var(--text);
-  padding: 8px 14px;
-}
-
-button {
-  border-color: var(--accent);
-  color: var(--accent);
-  cursor: pointer;
-  transition: box-shadow 0.2s;
-}
-
-button:hover:not(:disabled) {
-  box-shadow: 0 0 16px rgba(34, 211, 238, 0.35);
-}
-
-button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.results {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-  gap: 16px;
-}
-
-.ok {
-  color: var(--ok);
-}
-
-.warn {
-  color: var(--warn);
-}
-
-.error {
-  color: var(--error);
-  margin: 8px 0 0;
-  overflow-wrap: anywhere;
-}
-
-.muted {
-  color: var(--muted);
-}
-
-.log {
-  margin: 0;
-  font-size: 0.8rem;
-  color: var(--muted);
-  white-space: pre-wrap;
-  max-height: 220px;
-  overflow: auto;
+.safe-bottom {
+  padding-bottom: max(env(safe-area-inset-bottom), 1rem);
 }

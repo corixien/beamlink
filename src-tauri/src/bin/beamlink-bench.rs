@@ -4,9 +4,10 @@
 //!                                  (--tunnel: eigenes Relay über cloudflared)
 //! beamlink-bench run <TICKET> [MB] Test gegen eine Gegenstelle laufen lassen
 //! beamlink-bench decode <TICKET>   Adressen in einem Ticket anzeigen
+//! beamlink-bench host <ORDNER> [--tunnel]  PC-Seite ohne Fenster (Tests)
 
 use anyhow::{Result, bail};
-use beamlink_lib::net;
+use beamlink_lib::{engine, net};
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -57,6 +58,43 @@ async fn main() -> Result<()> {
             let report = node.bench(ticket, mb * 1_000_000).await?;
             println!("{}", serde_json::to_string_pretty(&report)?);
             node.shutdown().await;
+        }
+        Some("host") => {
+            // Vollständige PC-Seite ohne Fenster: host <download-ordner> [--tunnel]
+            let dir = args.get(1).filter(|a| !a.starts_with("--")).cloned().unwrap_or_else(|| "beamlink-empfang".into());
+            let key = iroh::SecretKey::generate();
+            let node = if args.iter().any(|a| a == "--tunnel") {
+                let Some(cloudflared) = beamlink_lib::relay_host::find_cloudflared() else {
+                    bail!("cloudflared nicht gefunden (BEAMLINK_CLOUDFLARED setzen)");
+                };
+                net::Node::spawn_hosting(key, &cloudflared).await?
+            } else {
+                net::Node::spawn(key).await?
+            };
+            let data = std::env::temp_dir().join(format!("beamlink-host-{}", std::process::id()));
+            let me = engine::Peer { name: "BeamLink-CLI".into(), platform: "windows".into() };
+            let engine = engine::Engine::start(node, &data, engine::Role::Host, me, dir.into()).await?;
+            let mut events = engine.subscribe();
+            println!("TICKET {}", engine.node().info().ticket);
+            loop {
+                tokio::select! {
+                    ev = events.recv() => match ev {
+                        Ok(engine::Event::Session { state }) => {
+                            println!("SESSION {}", serde_json::to_string(&state)?);
+                            if !state.connected {
+                                println!("TICKET {}", engine.node().info().ticket);
+                            }
+                        }
+                        Ok(engine::Event::Transfer { transfer }) => println!("TRANSFER {}", serde_json::to_string(&transfer)?),
+                        Ok(engine::Event::Text { from, text }) => println!("TEXT {from}: {text}"),
+                        Ok(engine::Event::Log { line }) => println!("LOG {line}"),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(_) => break,
+                    },
+                    _ = tokio::signal::ctrl_c() => break,
+                }
+            }
+            engine.node().shutdown().await;
         }
         Some("decode") => {
             let Some(ticket) = args.get(1) else {

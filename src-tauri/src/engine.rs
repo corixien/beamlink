@@ -797,14 +797,26 @@ async fn receive(core: Arc<Engine>, id: u64, hash: Hash, from: EndpointId) {
                                 }
                             }
                         }
-                        DownloadProgressItem::Error(_) | DownloadProgressItem::DownloadError | DownloadProgressItem::ProviderFailed { .. } => {
+                        DownloadProgressItem::Error(e) => {
+                            core.node.log(format!("Download-Fehler: {e:#}"));
+                            failed = true;
+                        }
+                        DownloadProgressItem::DownloadError => {
+                            core.node.log("Download abgebrochen");
+                            failed = true;
+                        }
+                        DownloadProgressItem::ProviderFailed { .. } => {
+                            core.node.log("Gegenstelle liefert gerade nicht");
                             failed = true;
                         }
                         _ => {}
                     }
                 }
             }
-            Err(_) => failed = true,
+            Err(e) => {
+                core.node.log(format!("Download startet nicht: {e:#}"));
+                failed = true;
+            }
         }
         if !failed {
             break;

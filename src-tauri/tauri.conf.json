@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "beamlink",
+  "productName": "BeamLink",
   "version": "0.1.0",
   "identifier": "dev.beamlink.app",
   "build": {
@@ -12,9 +12,13 @@
   "app": {
     "windows": [
       {
-        "title": "beamlink",
-        "width": 800,
-        "height": 600
+        "label": "main",
+        "title": "BeamLink",
+        "width": 980,
+        "height": 720,
+        "minWidth": 420,
+        "minHeight": 560,
+        "dragDropEnabled": true
       }
     ],
     "security": {
@@ -23,13 +27,25 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "shortDescription": "Dateien direkt zwischen PC und Handy übertragen",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": [
+          "German",
+          "English"
+        ]
+      }
+    }
   }
 }
