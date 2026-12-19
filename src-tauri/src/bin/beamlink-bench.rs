@@ -1,0 +1,73 @@
+//! Kommandozeilen-Gegenstelle für Durchsatztests (Meilenstein 2).
+//!
+//! beamlink-bench listen [--tunnel] Ticket ausgeben und auf Tests warten
+//!                                  (--tunnel: eigenes Relay über cloudflared)
+//! beamlink-bench run <TICKET> [MB] Test gegen eine Gegenstelle laufen lassen
+//! beamlink-bench decode <TICKET>   Adressen in einem Ticket anzeigen
+
+use anyhow::{Result, bail};
+use beamlink_lib::net;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    // Logs von iroh z. B. mit RUST_LOG=iroh=debug einschalten.
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("listen") => {
+            let key = iroh::SecretKey::generate();
+            let node = if args.iter().any(|a| a == "--tunnel") {
+                let Some(cloudflared) = beamlink_lib::relay_host::find_cloudflared() else {
+                    bail!("cloudflared nicht gefunden (BEAMLINK_CLOUDFLARED setzen)");
+                };
+                net::Node::spawn_hosting(key, &cloudflared).await?
+            } else {
+                net::Node::spawn(key).await?
+            };
+            let info = node.info();
+            println!("endpoint: {}", info.endpoint_id);
+            println!("relay:    {}", info.relay_url.as_deref().unwrap_or("-"));
+            println!("direct:   {}", info.direct_addrs.join(", "));
+            println!("eigenes Relay: {}", if info.hosts_relay { "ja" } else { "nein" });
+            println!("TICKET {}", info.ticket);
+            let mut log = node.subscribe_log();
+            loop {
+                tokio::select! {
+                    line = log.recv() => match line {
+                        Ok(line) => println!("{line}"),
+                        Err(_) => break,
+                    },
+                    _ = tokio::signal::ctrl_c() => break,
+                }
+            }
+            node.shutdown().await;
+        }
+        Some("run") => {
+            let Some(ticket) = args.get(1) else {
+                bail!("Ticket fehlt");
+            };
+            let mb: u64 = args.get(2).map(|s| s.parse()).transpose()?.unwrap_or(50);
+            let node = net::Node::spawn(iroh::SecretKey::generate()).await?;
+            let report = node.bench(ticket, mb * 1_000_000).await?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            node.shutdown().await;
+        }
+        Some("decode") => {
+            let Some(ticket) = args.get(1) else {
+                bail!("Ticket fehlt");
+            };
+            let addr = net::decode_ticket(ticket)?;
+            println!("endpoint: {}", addr.id);
+            for a in &addr.addrs {
+                println!("  {a:?}");
+            }
+        }
+        _ => bail!("Nutzung: beamlink-bench listen | run <TICKET> [MB] | decode <TICKET>"),
+    }
+    Ok(())
+}

@@ -4,7 +4,7 @@ Dateien beliebiger Größe direkt zwischen Windows-PC und Android-Handy übertra
 
 *Send files of any size between a Windows PC and an Android phone across networks. QR pairing, peer-to-peer, no cloud storage.*
 
-> Status: frühe Entwicklung (Meilenstein 1, Skelett).
+> Status: frühe Entwicklung (Meilenstein 3, eigenes Relay über Cloudflare-Tunnel).
 
 ## Entwicklung
 

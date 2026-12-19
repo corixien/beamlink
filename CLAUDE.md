@@ -27,6 +27,42 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 - `pnpm tauri android build --debug --target aarch64 --apk`
 - Handy per ADB: `adb -s R5CW60TH73W ...` (zweites Gerät `emulator-5562` ist offline, ignorieren)
 
+## Netz (Meilenstein 2)
+- `src-tauri/src/net.rs`: iroh-Endpoint (`presets::N0`, öffentliche n0-Relays), Geräteschlüssel in `app_data_dir/device.key`, Ticket `beam1` + base64url(postcard(EndpointAddr)) (wird später der QR-Inhalt)
+- Bench-Protokoll ALPN `beamlink/bench/1`: bi-Stream, Header 1 Byte Op (1 = Upload, 2 = Download) + u64 Bytes; Upload wird per u64-Ack bestätigt
+- Messung: bester Pfad (wartet bis 6 s auf direkten Pfad), danach erzwungenes Relay über temporären Endpoint mit `clear_ip_transports()`
+- QUIC-Fenster 2 MiB (iroh-Standard 1,25 MB), siehe Folgerung unten
+- CLI-Gegenstelle: `cargo run --release --bin beamlink-bench -- listen` (in `src-tauri`), Gegentest `... -- run <TICKET> [MB]`
+- Tauri-Befehle: `net_info`, `net_bench(ticket, megabytes)`, Event `net-log`
+- iroh-Logs der CLI: `RUST_LOG=warn,iroh=info,iroh::socket=debug`; Ticket-Inhalt: `beamlink-bench decode <TICKET>`
+
+## Messergebnisse (19.12.2026, Debug-Builds)
+- PC gegen PC (LAN, direkt): ca. 70–130 Mbit/s
+- Öffentliches n0-Relay: fest ca. 0,9–1,0 Mbit/s, iroh loggt „relay is rate-limiting this endpoint“. Für große Dateien unbrauchbar, also eigenes Relay nötig, sobald kein Direktpfad entsteht
+- S23+ (Mobilfunk LTE, CGNAT 10.x) gegen PC (LAN): kein Direktpfad, nur Relay. Auf dem Handy läuft die VPN-App blockads (`app.pwhs.blockads`), die allen öffentlichen IPv4/IPv6-Verkehr von BeamLink (UID 10454) durch `tun0` leitet. Private Netze nimmt sie aus. Die VPN verschickt UDP neu (anderer Port: lokal 36639, öffentlich 7734), dadurch scheitert das Hole-Punching. BeamLink steht inzwischen in der blockads-Ausnahmeliste (VPN bleibt an)
+- S23+ ohne VPN-Umleitung (nur LTE) gegen PC: weiterhin kein Direktpfad, Hole-Punching scheitert jede Minute. Wahrscheinlich hängen beide Seiten hinter Mobilfunk-CGNAT: PC hinter LTE-Router (192.168.8.x, öffentlich 46.114.x / 2a02:3030::/32), Handy 176.0.x / 2a02:3032::/32, beides vermutlich Telefónica/O2. IPv6 kommt auch nicht durch
+- Unter Last verliert der gedrosselte Relay-Pfad die Verbindung („Lost connection to relay server: Ping timeout“), die Messung bleibt hängen
+- Offen: Ursache von „authentication failed“ bei eingehenden Verbindungen (beide Seiten, häuft sich bei hängender Verbindung)
+
+- Wichtig: Der Internetanschluss des PCs selbst schaffte am 19.12. nur ca. 1,8 Mbit/s down / 1,45 Mbit/s up (Cloudflare-Speedtest). Alle Relay-Messungen über das Internet sind dadurch begrenzt, auch die n0-Werte (die zusätzlich drosseln). Relay-Durchsatz erst mit schnellerem Anschluss neu bewerten
+- Cloudflare-Quick-Tunnel (`cloudflared tunnel --url http://localhost:3340`, ohne Konto) funktioniert als Relay-Zugang, wenn `relay_urls = ["https://<name>.trycloudflare.com/"]` in der Relay-Config steht (sonst scheitert der v3-Handshake mit Timeout). Gemessen 0,8 Mbit/s, also durch den Anschluss begrenzt
+- Token-Problem beim PC-Relay: iroh schickt das Token nur an Relays aus der eigenen RelayMap. Ein Handy, das die Relay-URL erst aus dem Ticket erfährt, hat kein Token. Für das integrierte PC-Relay daher Zugang per `access.allowlist` der gekoppelten Endpoint-IDs statt Token. Außerdem sollte das Handy das Relay aus dem Ticket als eigenes Home-Relay übernehmen, sonst laufen PC→Handy-Pakete über das n0-Relay
+
+## Folgerung
+- Eigenes Relay (iroh-relay) ist Pflicht, die öffentlichen n0-Relays taugen nur zum Verbindungsaufbau. 0-€-Kandidat: Free-Tier-VM mit viel Traffic-Kontingent
+- QUIC-Fenster: 8 MiB überfluten ein gedrosseltes Relay (RTT stieg auf 6,8 s), deshalb zurück auf 2 MiB, bis das eigene Relay steht
+
+## Eigenes Relay (Meilenstein 3)
+- Standard (0 €, ohne Konto/Karte): Die Desktop-App betreibt ein eingebettetes iroh-relay (`src-tauri/src/relay_host.rs`, nur mit cfg `desktop_relay` = nicht Android/iOS, gesetzt in `build.rs`) und macht es per `cloudflared` Quick-Tunnel erreichbar als `https://<zufall>.trycloudflare.com:8443/` (Cloudflare reicht 8443 durch, unverschlüsseltes HTTP leitet es auf HTTPS um)
+- Lokal lauscht das Relay mit selbst erzeugtem Zertifikat (rcgen) auf `127.0.0.1:8443`. Der PC-Endpoint löst den Tunnel-Namen per eigenem `Resolver` auf 127.0.0.1 auf und vertraut dem Zertifikat (`CaTlsConfig::with_extra_roots`), damit er nicht über die Leitung zu sich selbst geht. Ist 8443 belegt, geht der PC über den Tunnel (langsamer)
+- Zugang (`PairingAccess`): eigener Endpoint immer, andere nur, wenn sie sich im Kopplungsfenster (10 Min. nach `info()`, also nach Anzeige des Tickets) verbinden, danach nur diese
+- Handy: `Node::adopt_relay` übernimmt beim ersten Kontakt das Nicht-n0-Relay aus dem Ticket (`insert_relay`, n0-Relays entfernen), damit auch PC→Handy darüber läuft
+- cloudflared wird gesucht über `BEAMLINK_CLOUDFLARED`, `PATH`, `%ProgramFiles(x86)%\cloudflared` (winget). Fehlt es, oder ist `BEAMLINK_RELAY_URL` gesetzt, arbeitet die App ohne eigenes Relay
+- CLI: `beamlink-bench listen --tunnel`
+- Alternative mit eigener VM (braucht Konto/Karte): `deploy/relay/` + `BEAMLINK_RELAY_URL`/`BEAMLINK_RELAY_TOKEN` (`net::relay_mode()`)
+- Messung 19.12. (Debug, 50 MB): S23+ (WLAN 192.168.86.x) gegen PC (192.168.87.x) über eigenes Relay 16,2 / 9,4 Mbit/s, nur Relay 13,0 / 10,6 Mbit/s (n0 vorher ca. 0,9)
+- Offen: Tunnel-URL wechselt bei jedem Start (Ticket/QR neu nötig); Kopplung dauerhaft speichern; Quick-Tunnels sind laut Cloudflare nur für Tests gedacht
+
 ## Konventionen
 - Keine Secrets im Repo (Keystore, Passwörter nur lokal oder als GitHub-Secrets)
 - Rust-Logik gehört in `src-tauri`, UI in `src`
