@@ -96,6 +96,37 @@ async fn main() -> Result<()> {
             }
             engine.node().shutdown().await;
         }
+        Some("guest") => {
+            // Wie das Handy: guest <TICKET> <DATEI>... (BEAMLINK_RELAY_ONLY=1 erzwingt Relay)
+            let Some(ticket) = args.get(1) else { bail!("Ticket fehlt") };
+            let files: Vec<_> = args[2..].iter().map(|p| engine::Source::Path(p.into())).collect();
+            let node = net::Node::spawn(iroh::SecretKey::generate()).await?;
+            let data = std::env::temp_dir().join(format!("beamlink-guest-{}", std::process::id()));
+            let me = engine::Peer { name: "CLI-Gast".into(), platform: "test".into() };
+            let engine = engine::Engine::start(node, &data, engine::Role::Guest, me, data.join("dl")).await?;
+            let mut events = engine.subscribe();
+            let view = engine.pair(ticket).await?;
+            println!("GEKOPPELT {}", serde_json::to_string(&view)?);
+            let started = std::time::Instant::now();
+            engine.send(files).await?;
+            loop {
+                match tokio::time::timeout(std::time::Duration::from_secs(120), events.recv()).await {
+                    Ok(Ok(engine::Event::Transfer { transfer })) => {
+                        println!("TRANSFER {} {}/{} {:?}", transfer.label, transfer.done, transfer.bytes, transfer.state);
+                        if matches!(transfer.state, engine::TransferState::Done | engine::TransferState::Failed) {
+                            let secs = started.elapsed().as_secs_f64();
+                            println!("FERTIG nach {secs:.1} s, {:.1} Mbit/s", transfer.bytes as f64 * 8.0 / secs / 1e6);
+                            break;
+                        }
+                    }
+                    Ok(Ok(engine::Event::Log { line })) => println!("LOG {line}"),
+                    Ok(Ok(_)) => {}
+                    Ok(Err(_)) => break,
+                    Err(_) => bail!("120 s ohne Fortschritt"),
+                }
+            }
+            engine.node().shutdown().await;
+        }
         Some("decode") => {
             let Some(ticket) = args.get(1) else {
                 bail!("Ticket fehlt");

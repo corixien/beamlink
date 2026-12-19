@@ -354,6 +354,7 @@ impl Engine {
         tokio::spawn(async move {
             while let Ok(line) = log.recv().await {
                 let Some(core) = weak.upgrade() else { break };
+                tracing::info!(target: "beamlink_lib", "{line}");
                 core.emit(Event::Log { line });
             }
         });

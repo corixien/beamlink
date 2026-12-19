@@ -39,6 +39,9 @@ android {
             }
         }
         getByName("release") {
+            // Lokal mit dem Android-Debug-Schlüssel signiert (zum Installieren auf eigenen
+            // Geräten). Für den Play Store einen eigenen Schlüssel einrichten (nicht im Repo).
+            signingConfig = signingConfigs.getByName("debug")
             optimization {
                enable = true
             }

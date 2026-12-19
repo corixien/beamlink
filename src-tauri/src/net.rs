@@ -157,7 +157,11 @@ impl Node {
     /// Knoten mit dem über `relay_mode()` gewählten Relay (n0 oder `BEAMLINK_RELAY_URL`).
     pub async fn spawn(secret: SecretKey) -> Result<Self> {
         let mode = relay_mode()?;
-        let builder = Endpoint::builder(presets::N0).relay_mode(mode.clone());
+        let mut builder = Endpoint::builder(presets::N0).relay_mode(mode.clone());
+        // Nur für Tests: keine direkten Pfade, alles über das Relay.
+        if std::env::var_os("BEAMLINK_RELAY_ONLY").is_some() {
+            builder = builder.clear_ip_transports();
+        }
         Self::finish(builder, secret, mode.relay_map().urls(), |_| {}).await
     }
 

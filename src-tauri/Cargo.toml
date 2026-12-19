@@ -15,6 +15,15 @@ default-run = "beamlink"
 name = "beamlink_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# Test- und Mess-Werkzeug, nicht Teil der App: cargo run --features cli --bin beamlink-bench
+[[bin]]
+name = "beamlink-bench"
+path = "src/bin/beamlink-bench.rs"
+required-features = ["cli"]
+
+[features]
+cli = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -36,6 +45,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 dirs = "7.0.0"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
+tracing = "0.1.45"
 
 
 # Eingebettetes Relay + Cloudflare-Tunnel gibt es nur in der Desktop-App.

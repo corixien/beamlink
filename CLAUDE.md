@@ -32,7 +32,7 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 - Bench-Protokoll ALPN `beamlink/bench/1`: bi-Stream, Header 1 Byte Op (1 = Upload, 2 = Download) + u64 Bytes; Upload wird per u64-Ack bestätigt
 - Messung: bester Pfad (wartet bis 6 s auf direkten Pfad), danach erzwungenes Relay über temporären Endpoint mit `clear_ip_transports()`
 - QUIC-Fenster 2 MiB (iroh-Standard 1,25 MB), siehe Folgerung unten
-- CLI-Gegenstelle: `cargo run --release --bin beamlink-bench -- listen` (in `src-tauri`), Gegentest `... -- run <TICKET> [MB]`
+- CLI-Gegenstelle: `cargo run --release --features cli --bin beamlink-bench -- listen` (in `src-tauri`), Gegentest `... -- run <TICKET> [MB]`
 - Tauri-Befehle: `net_info`, `net_bench(ticket, megabytes)`, Event `net-log`
 - iroh-Logs der CLI: `RUST_LOG=warn,iroh=info,iroh::socket=debug`; Ticket-Inhalt: `beamlink-bench decode <TICKET>`
 
@@ -62,6 +62,21 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 - Alternative mit eigener VM (braucht Konto/Karte): `deploy/relay/` + `BEAMLINK_RELAY_URL`/`BEAMLINK_RELAY_TOKEN` (`net::relay_mode()`)
 - Messung 19.12. (Debug, 50 MB): S23+ (WLAN 192.168.86.x) gegen PC (192.168.87.x) über eigenes Relay 16,2 / 9,4 Mbit/s, nur Relay 13,0 / 10,6 Mbit/s (n0 vorher ca. 0,9)
 - Offen: Tunnel-URL wechselt bei jedem Start (Ticket/QR neu nötig); Kopplung dauerhaft speichern; Quick-Tunnels sind laut Cloudflare nur für Tests gedacht
+
+## App (MVP, Meilenstein 4)
+- `src-tauri/src/engine.rs`: Sitzung (Host = PC zeigt QR, Gast = Handy scannt; neue Kopplung ersetzt alte; 5 Min. Inaktivität beendet, laufende Übertragung hält offen; Gast verbindet sich automatisch neu), Steuerkanal ALPN `beamlink/ctl/1` (postcard-Frames: Hello, Offer, Progress, Received, Text, Ping, Bye), Dateien/Ordner als iroh-blobs-Collection aus `FsStore` (`<Datenordner>/blobs`)
+- Senden: Import per `ImportMode::TryReference` (keine Kopie; iroh-blobs löscht externe Dateien nie), Android über abgelöste Dateideskriptoren `fd:<nr>:<größe>:<name>` per `add_stream`. Empfangen: Download mit Wiederholung (setzt fort), Export per `TryReference` (verschieben) in den Download-Ordner, Namen werden bereinigt, nichts wird überschrieben (`name (1).ext`). Blob-Anfragen nur vom gekoppelten Gerät
+- `src-tauri/src/lib.rs`: Tauri-Befehle `app_info`, `overview` (Sitzung, Ticket + QR-SVG, Übertragungen), `pair`, `disconnect`, `send_files`, `send_text`, `clear_finished`, `set_download_dir`, `set_language`; Event `beamlink`; empfangener Text landet in der Zwischenablage. Desktop: Tray (Schließen = ausblenden), Autostart mit `--hidden`, Single-Instance. Protokoll `<Datenordner>/beamlink.log` (Stufe über `BEAMLINK_LOG`)
+- Download-Ordner: Desktop Standard „Downloads“ (änderbar), Android `/storage/emulated/0/Download/BeamLink`
+- Android (`gen/android/.../MainActivity.kt`): JS-Brücke `window.BeamLinkAndroid` (`pickFiles`, `ready`), Teilen-Menü (SEND, SEND_MULTIPLE, Text) → `window.__beamlinkFiles` / `__beamlinkText`; `BeamLinkService` = Vordergrunddienst (dataSync). R8-Keep-Regel für die Brücke in `proguard-rules.pro`. Release-APK lokal mit Debug-Schlüssel signiert
+- UI (`src/App.tsx`, `src/i18n.ts`, `src/api.ts`): Tailwind 4, Framer Motion, DE/EN, Hell/Dunkel nach System
+- cloudflared wird unter Windows als Sidecar mitgeliefert (`tauri.windows.conf.json`, Datei per `scripts/fetch-cloudflared.ps1` nach `src-tauri/binaries/`, nicht im Repo)
+- Tests: `cargo test` (u. a. `tests/transfer.rs`: zwei Engines koppeln, Dateien/Ordner/Text). Gerätetest ohne PC-Fenster: `beamlink-bench host <ordner> --tunnel` (gibt Ticket aus), PC-Gast: `beamlink-bench guest <ticket> <dateien>` (`BEAMLINK_RELAY_ONLY=1` erzwingt Relay)
+- adb-Tipps: `MSYS_NO_PATHCONV=1` in Git Bash, Ticket per `adb shell input text`; Protokoll: `adb shell run-as dev.beamlink.app cat beamlink.log`. Simuliertes Teilen per `am start -a SEND` scheitert an fehlender URI-Berechtigung (kein App-Fehler)
+- Gerätetest 19.12. (installierte Release-Versionen): Koppeln per Code, Text in beide Richtungen (landet in der Zwischenablage), Dateien PC→Handy (`Download/BeamLink`) und Handy→PC (`Downloads`) mit gleicher Prüfsumme, 5-Min.-Timeout, Vordergrunddienst, Dateiauswahl über die Brücke
+- Installieren unter Windows aus Claude heraus nur über ein echtes Terminal (`run_in_terminal`): Aus der App-Shell gestartete Installer landen im virtualisierten `%LOCALAPPDATA%` der Claude-App
+- Release-Builds: `pnpm tauri build` (Installer `src-tauri/target/release/bundle/nsis/BeamLink_<version>_x64-setup.exe`, Installation still mit `/S`), `pnpm tauri android build --target aarch64 --apk` (APK `gen/android/app/build/outputs/apk/universal/release/`)
+- Offen: einmal blieb Handy→PC (20 MB, Handy-WLAN 192.168.86.x, PC 192.168.87.x) nach 64 KiB hängen, danach mit 3 MB nicht reproduzierbar; Gerätename auf Samsung nur Modellnummer (SM-S916B)
 
 ## Konventionen
 - Keine Secrets im Repo (Keystore, Passwörter nur lokal oder als GitHub-Secrets)

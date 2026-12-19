@@ -242,6 +242,19 @@ fn load_settings(data_dir: &Path) -> Settings {
         .unwrap_or_default()
 }
 
+/// Protokoll nach `<Datenordner>/beamlink.log` (bei jedem Start neu). Stufe über
+/// `BEAMLINK_LOG` änderbar, z. B. `BEAMLINK_LOG=iroh=debug`.
+fn init_logging(data_dir: &Path) {
+    let Ok(file) = std::fs::File::create(data_dir.join("beamlink.log")) else { return };
+    let filter = std::env::var("BEAMLINK_LOG")
+        .unwrap_or_else(|_| "warn,beamlink_lib=info,iroh_blobs=info,iroh::socket=info".into());
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+        .with_ansi(false)
+        .with_writer(Mutex::new(file))
+        .try_init();
+}
+
 /// Leitet Ereignisse des Kerns an die Oberfläche weiter; Text landet zusätzlich in der
 /// Zwischenablage.
 fn forward_events(app: AppHandle) {
@@ -342,6 +355,7 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data_dir)?;
+            init_logging(&data_dir);
             let settings = load_settings(&data_dir);
             app.manage(AppState { engine: OnceCell::new(), data_dir, settings: Mutex::new(settings) });
             #[cfg(desktop)]

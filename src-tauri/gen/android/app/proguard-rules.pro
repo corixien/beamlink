@@ -19,3 +19,8 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# BeamLink: Methoden der JS-Brücke ruft nur die WebView auf, R8 darf sie nicht entfernen.
+-keepclassmembers class dev.beamlink.app.MainActivity$Bridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepattributes JavascriptInterface
