@@ -1,3 +1,4 @@
+pub mod engine;
 pub mod net;
 #[cfg(desktop_relay)]
 pub mod relay_host;

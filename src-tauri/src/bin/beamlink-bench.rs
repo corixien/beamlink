@@ -29,6 +29,7 @@ async fn main() -> Result<()> {
             } else {
                 net::Node::spawn(key).await?
             };
+            node.start_router(|b| b);
             let info = node.info();
             println!("endpoint: {}", info.endpoint_id);
             println!("relay:    {}", info.relay_url.as_deref().unwrap_or("-"));

@@ -1,4 +1,4 @@
-//! Netzwerk-Kern von BeamLink (Meilenstein 2).
+//! Netzwerk-Kern von BeamLink: Endpoint, Relay-Wahl, Tickets und Bench-Protokoll.
 //!
 //! Ein iroh-Endpoint pro Gerät, ein kompaktes Ticket zum Koppeln (später als QR-Code)
 //! und ein kleines Bench-Protokoll, mit dem wir den Durchsatz über den besten Pfad
@@ -15,7 +15,9 @@ use bytes::Bytes;
 use data_encoding::BASE64URL_NOPAD;
 use iroh::{
     Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, SecretKey,
+    address_lookup::MemoryLookup,
     endpoint::{Connection, QuicTransportConfig, RecvStream, SendStream, VarInt, presets},
+    protocol::{AcceptError, ProtocolHandler, Router, RouterBuilder},
 };
 use serde::Serialize;
 use tokio::sync::broadcast;
@@ -146,7 +148,9 @@ pub struct Node {
     relays: Arc<std::sync::Mutex<Vec<RelayUrl>>>,
     #[cfg(desktop_relay)]
     relay_host: Option<Arc<crate::relay_host::RelayHost>>,
-    _accept: Arc<n0_future::task::AbortOnDropHandle<()>>,
+    /// Bekannte Adressen von Gegenstellen (z. B. aus Tickets oder Hello-Nachrichten).
+    lookup: MemoryLookup,
+    router: Arc<std::sync::OnceLock<Router>>,
 }
 
 impl Node {
@@ -176,9 +180,10 @@ impl Node {
         relays: Vec<RelayUrl>,
         configure: impl FnOnce(&mut Self),
     ) -> Result<Self> {
+        let lookup = MemoryLookup::new();
         let endpoint = builder
+            .address_lookup(lookup.clone())
             .secret_key(secret)
-            .alpns(vec![BENCH_ALPN.to_vec()])
             .transport_config(transport_config())
             .bind()
             .await
@@ -187,14 +192,14 @@ impl Node {
         let _ = tokio::time::timeout(Duration::from_secs(10), endpoint.online()).await;
 
         let (log, _) = broadcast::channel(256);
-        let task = tokio::spawn(accept_loop(endpoint.clone(), log.clone()));
         let mut node = Self {
             endpoint,
             log,
             relays: Arc::new(std::sync::Mutex::new(relays)),
             #[cfg(desktop_relay)]
             relay_host: None,
-            _accept: Arc::new(n0_future::task::AbortOnDropHandle::new(task)),
+            lookup,
+            router: Arc::new(std::sync::OnceLock::new()),
         };
         configure(&mut node);
         Ok(node)
@@ -202,6 +207,29 @@ impl Node {
 
     pub fn subscribe_log(&self) -> broadcast::Receiver<String> {
         self.log.subscribe()
+    }
+
+    pub fn log(&self, line: impl Into<String>) {
+        let _ = self.log.send(line.into());
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// Merkt sich die Adresse einer Gegenstelle, damit Verbindungen per ID klappen.
+    pub fn remember(&self, addr: EndpointAddr) {
+        self.lookup.add_endpoint_info(addr);
+    }
+
+    /// Startet den Router mit dem Bench-Protokoll und weiteren Protokollen. Nur einmal.
+    pub fn start_router(&self, extra: impl FnOnce(RouterBuilder) -> RouterBuilder) {
+        let builder = Router::builder(self.endpoint.clone())
+            .accept(BENCH_ALPN, BenchHandler { log: self.log.clone() });
+        let router = extra(builder).spawn();
+        if self.router.set(router).is_err() {
+            self.log("Router lief bereits");
+        }
     }
 
     /// Betreibt dieser Knoten ein eigenes Relay?
@@ -231,7 +259,7 @@ impl Node {
     /// Übernimmt das Relay der Gegenstelle als eigenes Relay, wenn sie ein eigenes betreibt
     /// (also kein n0-Relay nutzt). Dann laufen beide Richtungen über dieses Relay statt über
     /// die gedrosselten öffentlichen.
-    async fn adopt_relay(&self, remote: &EndpointAddr) -> Result<()> {
+    pub async fn adopt_relay(&self, remote: &EndpointAddr) -> Result<()> {
         if self.hosts_relay() {
             return Ok(());
         }
@@ -285,7 +313,12 @@ impl Node {
     }
 
     pub async fn shutdown(&self) {
-        self.endpoint.close().await;
+        match self.router.get() {
+            Some(router) => {
+                let _ = router.shutdown().await;
+            }
+            None => self.endpoint.close().await,
+        }
     }
 }
 
@@ -431,41 +464,38 @@ async fn drain(recv: &mut RecvStream) -> Result<u64> {
     Ok(total)
 }
 
-async fn accept_loop(endpoint: Endpoint, log: broadcast::Sender<String>) {
-    while let Some(incoming) = endpoint.accept().await {
-        let log = log.clone();
-        tokio::spawn(async move {
-            let conn = match incoming.await {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = log.send(format!("Eingehende Verbindung fehlgeschlagen: {e:#}"));
-                    return;
-                }
-            };
-            let peer = conn.remote_id().fmt_short().to_string();
-            let _ = log.send(format!("Verbunden mit {peer}"));
-            while let Ok((send, recv)) = conn.accept_bi().await {
-                let log = log.clone();
-                let peer = peer.clone();
-                let path = selected_path(&conn).0;
-                tokio::spawn(async move {
-                    match serve_stream(send, recv).await {
-                        Ok((op, bytes, elapsed)) => {
-                            let dir = if op == OP_UPLOAD { "empfangen" } else { "gesendet" };
-                            let _ = log.send(format!(
-                                "{peer}: {:.1} MB {dir} über {path}, {:.1} Mbit/s",
-                                bytes as f64 / 1e6,
-                                mbps(bytes, elapsed)
-                            ));
-                        }
-                        Err(e) => {
-                            let _ = log.send(format!("{peer}: Stream-Fehler: {e:#}"));
-                        }
+#[derive(Debug, Clone)]
+struct BenchHandler {
+    log: broadcast::Sender<String>,
+}
+
+impl ProtocolHandler for BenchHandler {
+    async fn accept(&self, conn: Connection) -> Result<(), AcceptError> {
+        let log = self.log.clone();
+        let peer = conn.remote_id().fmt_short().to_string();
+        let _ = log.send(format!("Verbunden mit {peer}"));
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            let log = log.clone();
+            let peer = peer.clone();
+            let path = selected_path(&conn).0;
+            tokio::spawn(async move {
+                match serve_stream(send, recv).await {
+                    Ok((op, bytes, elapsed)) => {
+                        let dir = if op == OP_UPLOAD { "empfangen" } else { "gesendet" };
+                        let _ = log.send(format!(
+                            "{peer}: {:.1} MB {dir} über {path}, {:.1} Mbit/s",
+                            bytes as f64 / 1e6,
+                            mbps(bytes, elapsed)
+                        ));
                     }
-                });
-            }
-            let _ = log.send(format!("Verbindung zu {peer} beendet"));
-        });
+                    Err(e) => {
+                        let _ = log.send(format!("{peer}: Stream-Fehler: {e:#}"));
+                    }
+                }
+            });
+        }
+        let _ = log.send(format!("Verbindung zu {peer} beendet"));
+        Ok(())
     }
 }
 
