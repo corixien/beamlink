@@ -58,3 +58,10 @@ body {
 .safe-bottom {
   padding-bottom: max(env(safe-area-inset-bottom), 1rem);
 }
+
+/* QR-Scan in der App: Kamera liegt hinter der WebView, alles durchsichtig */
+html.scanning,
+html.scanning body,
+html.scanning #root {
+  background: transparent !important;
+}

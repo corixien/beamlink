@@ -24,3 +24,15 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 -keepattributes JavascriptInterface
+
+# QR-Scanner (tauri-plugin-barcode-scanner): CameraX und ML Kit finden Teile per
+# Reflection bzw. über Manifest-Einträge; ohne diese Regeln stürzt der Scan im
+# Release-Build ab (NullPointerException in umbenannten Klassen).
+-keep class app.tauri.** { *; }
+-keep @app.tauri.annotation.InvokeArg class * { *; }
+-keep class com.google.mlkit.** { *; }
+-keep class com.google.android.gms.internal.mlkit_vision_** { *; }
+-keep class com.google.android.gms.common.** { *; }
+-keep class com.google.firebase.components.** { *; }
+-keep class androidx.camera.** { *; }
+-dontwarn com.google.mlkit.**

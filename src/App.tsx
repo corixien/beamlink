@@ -362,6 +362,7 @@ function Main({
   const [pasteTicket, setPasteTicket] = useState("");
   const [showPaste, setShowPaste] = useState(false);
   const [pairing, setPairing] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [pending, setPending] = useState<SharedFile[]>([]);
   const nextId = useRef(1);
   const rates = useRates(transfers);
@@ -475,16 +476,33 @@ function Main({
   }
 
   async function scan() {
+    const plugin = await import("@tauri-apps/plugin-barcode-scanner");
     try {
-      const { scan, Format, requestPermissions, checkPermissions } = await import("@tauri-apps/plugin-barcode-scanner");
-      let perm = await checkPermissions();
-      if (perm !== "granted") perm = await requestPermissions();
+      let perm = await plugin.checkPermissions();
+      if (perm !== "granted") perm = await plugin.requestPermissions();
       if (perm !== "granted") throw new Error("Kamera nicht erlaubt");
-      const res = await scan({ formats: [Format.QRCode], windowed: false });
+      // Kamera läuft hinter der durchsichtigen Oberfläche; die Scan-Ansicht lässt nur
+      // ein Sichtfenster frei.
+      setScanning(true);
+      document.documentElement.classList.add("scanning");
+      const res = await plugin.scan({ formats: [plugin.Format.QRCode], windowed: true });
+      stopScanView();
       if (res?.content) await doPair(res.content);
     } catch (e) {
-      toast(`${t.scanFailed}: ${e}`, "error");
+      stopScanView();
+      if (!String(e).toLowerCase().includes("cancel")) toast(`${t.scanFailed}: ${e}`, "error");
     }
+  }
+
+  function stopScanView() {
+    setScanning(false);
+    document.documentElement.classList.remove("scanning");
+  }
+
+  async function cancelScan() {
+    const plugin = await import("@tauri-apps/plugin-barcode-scanner");
+    await plugin.cancel().catch(() => {});
+    stopScanView();
   }
 
   async function sendText(text: string) {
@@ -718,6 +736,26 @@ function Main({
       )}
     </Card>
   );
+
+  if (scanning) {
+    return (
+      <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 overflow-hidden px-6 text-white">
+        <p className="relative z-10 text-center text-lg font-semibold">{t.guestTitle}</p>
+        <div className="relative z-0 aspect-square w-[min(72vw,60vh)] rounded-3xl border-2 border-beam-400 shadow-[0_0_0_200vmax_rgba(2,6,23,0.94),0_0_40px_rgba(34,211,238,0.6)]">
+          <motion.div
+            className="absolute inset-x-4 h-0.5 rounded-full bg-beam-300 shadow-[0_0_16px_rgba(34,211,238,0.9)]"
+            initial={{ top: "8%" }}
+            animate={{ top: ["8%", "92%", "8%"] }}
+            transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}
+          />
+        </div>
+        <p className="relative z-10 text-center text-sm text-slate-300">{t.guestHint}</p>
+        <Button variant="ghost" onClick={cancelScan} className="relative z-10 !text-white">
+          {t.close}
+        </Button>
+      </div>
+    );
+  }
 
   return (
     <div className="backdrop-glow min-h-full">
