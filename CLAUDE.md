@@ -55,7 +55,7 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 ## Eigenes Relay (Meilenstein 3)
 - Standard (0 €, ohne Konto/Karte): Die Desktop-App betreibt ein eingebettetes iroh-relay (`src-tauri/src/relay_host.rs`, nur mit cfg `desktop_relay` = nicht Android/iOS, gesetzt in `build.rs`) und macht es per `cloudflared` Quick-Tunnel erreichbar als `https://<zufall>.trycloudflare.com:8443/` (Cloudflare reicht 8443 durch, unverschlüsseltes HTTP leitet es auf HTTPS um)
 - Lokal lauscht das Relay mit selbst erzeugtem Zertifikat (rcgen) auf `127.0.0.1:8443`. Der PC-Endpoint löst den Tunnel-Namen per eigenem `Resolver` auf 127.0.0.1 auf und vertraut dem Zertifikat (`CaTlsConfig::with_extra_roots`), damit er nicht über die Leitung zu sich selbst geht. Ist 8443 belegt, geht der PC über den Tunnel (langsamer)
-- Zugang (`PairingAccess`): eigener Endpoint immer, andere nur, wenn sie sich im Kopplungsfenster (10 Min. nach `info()`, also nach Anzeige des Tickets) verbinden, danach nur diese
+- Zugang (`PairingAccess`): eigener Endpoint immer; neue Geräte, solange keine Sitzung läuft (PC zeigt den QR-Code, `set_waiting_for_pairing`), danach nur bekannte. Ein Zeitfenster gab es früher (10 Min.) und sperrte das Handy beim späten Scannen aus
 - Handy: `Node::adopt_relay` übernimmt beim ersten Kontakt das Nicht-n0-Relay aus dem Ticket (`insert_relay`, n0-Relays entfernen), damit auch PC→Handy darüber läuft
 - cloudflared wird gesucht über `BEAMLINK_CLOUDFLARED`, `PATH`, `%ProgramFiles(x86)%\cloudflared` (winget). Fehlt es, oder ist `BEAMLINK_RELAY_URL` gesetzt, arbeitet die App ohne eigenes Relay
 - CLI: `beamlink-bench listen --tunnel`

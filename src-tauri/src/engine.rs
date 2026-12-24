@@ -430,6 +430,8 @@ impl Engine {
     }
 
     fn emit_session(&self) {
+        // Ohne Sitzung zeigt der PC den QR-Code, dann muss sein Relay das Handy hereinlassen.
+        self.node.set_waiting_for_pairing(self.peer_id().is_none());
         self.emit(Event::Session { state: self.session_view() });
     }
 

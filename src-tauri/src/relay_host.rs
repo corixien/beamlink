@@ -6,14 +6,17 @@
 //! über die Internetleitung schickt (PC → Cloudflare → PC), löst er den Tunnel-Namen selbst
 //! auf `127.0.0.1` auf und vertraut dem selbst erzeugten Zertifikat des lokalen Relays.
 //!
-//! Zugang: der PC selbst plus jedes Gerät, das sich in einem Kopplungsfenster (10 Minuten
-//! nach dem Anzeigen des Tickets) verbindet; danach nur noch diese Geräte.
+//! Zugang: der PC selbst plus jedes Gerät, das sich verbindet, während der PC auf eine
+//! Kopplung wartet (also seinen QR-Code zeigt). Während einer Sitzung nur noch diese Geräte.
 
 use std::{
     collections::HashSet,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -38,7 +41,6 @@ use tokio::{
 /// durchreicht; lokal lauscht das Relay auf demselben Port, damit die URL für PC und Handy
 /// gleich ist.
 const PUBLIC_PORT: u16 = 8443;
-const PAIRING_WINDOW: Duration = Duration::from_secs(10 * 60);
 const TUNNEL_START_TIMEOUT: Duration = Duration::from_secs(45);
 const DNS_READY_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -88,7 +90,8 @@ pub fn find_cloudflared() -> Option<PathBuf> {
 pub struct PairingAccess {
     own: EndpointId,
     allowed: Mutex<HashSet<EndpointId>>,
-    open_until: Mutex<Instant>,
+    /// Wartet der PC gerade auf eine Kopplung?
+    waiting: AtomicBool,
 }
 
 impl PairingAccess {
@@ -96,13 +99,13 @@ impl PairingAccess {
         Self {
             own,
             allowed: Mutex::new(HashSet::new()),
-            open_until: Mutex::new(Instant::now()),
+            waiting: AtomicBool::new(true),
         }
     }
 
-    /// Öffnet das Kopplungsfenster (wird beim Anzeigen des Tickets aufgerufen).
-    pub fn open_window(&self) {
-        *self.open_until.lock().unwrap() = Instant::now() + PAIRING_WINDOW;
+    /// Offen, solange der QR-Code gezeigt wird; zu, während eine Sitzung läuft.
+    pub fn set_waiting(&self, waiting: bool) {
+        self.waiting.store(waiting, Ordering::SeqCst);
     }
 
     fn decide(&self, id: EndpointId) -> Access {
@@ -113,7 +116,7 @@ impl PairingAccess {
         if allowed.contains(&id) {
             return Access::Allow;
         }
-        if Instant::now() < *self.open_until.lock().unwrap() {
+        if self.waiting.load(Ordering::SeqCst) {
             allowed.insert(id);
             return Access::Allow;
         }
@@ -354,17 +357,20 @@ mod tests {
     }
 
     #[test]
-    fn pairing_window_admits_then_locks() {
+    fn admits_while_waiting_then_only_known_devices() {
         let own = iroh::SecretKey::generate().public();
         let phone = iroh::SecretKey::generate().public();
         let stranger = iroh::SecretKey::generate().public();
         let access = PairingAccess::new(own);
         assert_eq!(access.decide(own), Access::Allow);
-        assert!(matches!(access.decide(phone), Access::Deny { .. }));
-        access.open_window();
+        // Wartet auf Kopplung, egal wie lange schon: das Handy darf rein.
         assert_eq!(access.decide(phone), Access::Allow);
-        *access.open_until.lock().unwrap() = Instant::now();
+        // Sitzung läuft: bekannte Geräte bleiben, Fremde nicht.
+        access.set_waiting(false);
         assert_eq!(access.decide(phone), Access::Allow);
         assert!(matches!(access.decide(stranger), Access::Deny { .. }));
+        // Nach Sitzungsende zeigt der PC wieder den Code.
+        access.set_waiting(true);
+        assert_eq!(access.decide(stranger), Access::Allow);
     }
 }

@@ -244,12 +244,18 @@ impl Node {
         false
     }
 
-    /// Infos fürs Ticket. Öffnet beim eigenen Relay das Kopplungsfenster.
-    pub fn info(&self) -> NodeInfo {
+    /// Lässt das eigene Relay neue Geräte zu (`true`, solange auf eine Kopplung gewartet wird).
+    pub fn set_waiting_for_pairing(&self, waiting: bool) {
         #[cfg(desktop_relay)]
         if let Some(host) = &self.relay_host {
-            host.access.open_window();
+            host.access.set_waiting(waiting);
         }
+        #[cfg(not(desktop_relay))]
+        let _ = waiting;
+    }
+
+    /// Infos fürs Ticket.
+    pub fn info(&self) -> NodeInfo {
         let addr = self.endpoint.addr();
         NodeInfo {
             endpoint_id: self.endpoint.id().to_string(),
