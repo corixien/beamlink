@@ -1,17 +1,72 @@
 @import "tailwindcss";
 
+/* Material-Stil: tonale Flächen, große Rundungen, kräftige Akzente auf Schwarz. */
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-high: var(--high);
+  --color-line: var(--line);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-primary: var(--primary);
+  --color-on-primary: var(--on-primary);
+  --color-container: var(--container);
+  --color-on-container: var(--on-container);
+  --color-good: var(--good);
+  --color-danger: var(--danger);
+}
+
 @theme {
-  --color-beam-50: #ecfeff;
-  --color-beam-300: #67e8f9;
-  --color-beam-400: #22d3ee;
-  --color-beam-500: #06b6d4;
-  --color-beam-600: #0891b2;
-  --font-sans: Inter, "Segoe UI", Roboto, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --font-sans: "Google Sans Text", "Google Sans", "Segoe UI Variable Text", "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-mono: "Roboto Mono", "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 
 :root {
-  color-scheme: light dark;
+  color-scheme: dark;
+  --bg: #000000;
+  --surface: #101114;
+  --high: #1b1d22;
+  --line: #2b2e35;
+  --fg: #f5f7fa;
+  --muted: #9ba2ae;
+  --good: #00f08a;
+  --danger: #ff4d67;
+  --primary: #2f7bff;
+  --on-primary: #ffffff;
+  --container: color-mix(in srgb, var(--primary) 24%, #0a0b0d);
+  --on-container: color-mix(in srgb, var(--primary) 42%, #ffffff);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --high: #e9edf4;
+  --line: #d5dbe5;
+  --fg: #0a0c10;
+  --muted: #586070;
+  --good: #00864d;
+  --danger: #d6002f;
+  --container: color-mix(in srgb, var(--primary) 16%, #ffffff);
+  --on-container: color-mix(in srgb, var(--primary) 55%, #000000);
+}
+
+:root[data-accent="cyan"] {
+  --primary: #00d5ff;
+  --on-primary: #001318;
+}
+:root[data-accent="mint"] {
+  --primary: #00f08a;
+  --on-primary: #00170d;
+}
+:root[data-accent="red"] {
+  --primary: #ff2d55;
+  --on-primary: #ffffff;
+}
+:root[data-accent="orange"] {
+  --primary: #ff6a00;
+  --on-primary: #180a00;
 }
 
 html,
@@ -24,31 +79,27 @@ body {
   margin: 0;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
-  @apply bg-slate-100 text-slate-900 dark:bg-slate-950 dark:text-slate-100;
+  @apply bg-bg text-fg;
 }
 
-/* Sanftes Leuchten im Hintergrund (nur dunkel) */
-.backdrop-glow {
-  background:
-    radial-gradient(60rem 30rem at 50% -10%, rgb(34 211 238 / 0.14), transparent 70%),
-    radial-gradient(40rem 20rem at 100% 100%, rgb(59 130 246 / 0.08), transparent 70%);
+button {
+  cursor: pointer;
 }
-
-.glow {
-  box-shadow:
-    0 0 0 1px rgb(34 211 238 / 0.25),
-    0 0 32px rgb(34 211 238 / 0.18);
+button:disabled {
+  cursor: not-allowed;
 }
-
-.text-glow {
-  text-shadow: 0 0 18px rgb(34 211 238 / 0.55);
+button:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .qr svg {
   width: 100%;
   height: auto;
   display: block;
-  border-radius: 0.75rem;
+  border-radius: 1rem;
 }
 
 /* Android: Abstand zu Statusleiste und Gestenleiste (Edge-to-Edge) */
@@ -59,7 +110,7 @@ body {
   padding-bottom: max(env(safe-area-inset-bottom), 1rem);
 }
 
-/* QR-Scan in der App: Kamera liegt hinter der WebView, alles durchsichtig */
+/* QR-Scan: Die Kamera liegt hinter der WebView, also muss der Hintergrund durchsichtig sein. */
 html.scanning,
 html.scanning body,
 html.scanning #root {

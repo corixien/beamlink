@@ -228,6 +228,10 @@ async fn clear_finished(state: State<'_, AppState>) -> Result<(), String> {
 async fn set_download_dir(state: State<'_, AppState>, dir: Option<String>) -> Result<String, String> {
     if let Some(d) = &dir {
         std::fs::create_dir_all(d).map_err(|e| format!("Ordner geht nicht: {e}"))?;
+        // Gleich prüfen, ob wir dort wirklich schreiben dürfen, nicht erst beim Empfang.
+        let probe = Path::new(d).join(".beamlink-test");
+        std::fs::write(&probe, b"ok").map_err(|e| format!("In den Ordner kann nicht geschrieben werden: {e}"))?;
+        let _ = std::fs::remove_file(probe);
     }
     state.settings.lock().unwrap().download_dir = dir;
     state.save_settings()?;

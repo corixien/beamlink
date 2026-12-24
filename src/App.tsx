@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
@@ -17,39 +17,63 @@ import {
   type TransferView,
 } from "./api";
 import { I18nContext, dictionaries, systemLang, useT, type Lang } from "./i18n";
+import { accents, useAppearance } from "./theme";
 import "./App.css";
 
 type Toast = { id: number; text: string; tone: "ok" | "error" };
 type ReceivedText = { id: number; from: string; text: string; at: Date };
+type Appearance = ReturnType<typeof useAppearance>;
+
+const ANDROID_ROOT = "/storage/emulated/0/";
 
 // ---------------------------------------------------------------------------------------
-// Kleine Bausteine
+// Bausteine
 
-function Logo() {
+const icons = {
+  file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
+  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+  text: "M4 6h16M4 12h16M4 18h10",
+  scan: "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10",
+  settings: "M4 7h9M19 7h1M4 17h1M11 17h9M16 4.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5zM8 14.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
+  up: "M12 19V5M5 12l7-7 7 7",
+  down: "M12 5v14M5 12l7 7 7-7",
+  phone: "M8 2h8a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
+  pc: "M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1zM8 20h8M12 16v4",
+  clipboard: "M9 4h6v3H9zM8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2",
+  close: "M6 6l12 12M18 6L6 18",
+  check: "M5 13l4 4L19 7",
+};
+
+function Icon({ d, className = "h-5 w-5" }: { d: string; className?: string }) {
   return (
-    <div className="flex items-center gap-2.5">
-      <div className="relative h-9 w-9 rounded-xl bg-gradient-to-br from-beam-400 to-blue-600 glow">
-        <svg viewBox="0 0 24 24" className="absolute inset-0 m-auto h-5 w-5 text-white" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
-          <path d="M4 12h10M10 6l6 6-6 6" />
-          <path d="M19 5v14" opacity=".7" />
-        </svg>
-      </div>
-      <span className="text-xl font-semibold tracking-tight">
-        Beam<span className="text-beam-500 dark:text-beam-400 dark:text-glow">Link</span>
-      </span>
-    </div>
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={d} />
+    </svg>
+  );
+}
+
+/** Zwei verschränkte Kettenglieder, wie im App-Symbol. */
+function Mark({ className = "h-10 w-10" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 1024 1024" className={`${className} rounded-[28%] bg-black`} aria-hidden>
+      <g transform="rotate(-45 512 512)" fill="none" strokeWidth="104">
+        <rect x="180" y="384" width="400" height="256" rx="128" stroke="#2f7bff" />
+        <rect x="444" y="384" width="400" height="256" rx="128" stroke="#00f08a" />
+        <path d="M452 640h0a128 128 0 0 0 128-128" stroke="#000" strokeWidth="164" />
+        <path d="M444 640h8a128 128 0 0 0 128-128v-4" stroke="#2f7bff" />
+      </g>
+    </svg>
   );
 }
 
 function Card({ children, className = "" }: { children: React.ReactNode; className?: string }) {
   return (
     <motion.section
-      layout
-      initial={{ opacity: 0, y: 12 }}
+      initial={{ opacity: 0, y: 16 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
-      transition={{ duration: 0.25 }}
-      className={`rounded-2xl border border-slate-200 bg-white/80 p-5 shadow-sm backdrop-blur dark:border-slate-800 dark:bg-slate-900/70 ${className}`}
+      transition={{ type: "spring", stiffness: 380, damping: 34 }}
+      className={`rounded-[28px] bg-surface p-5 ${className}`}
     >
       {children}
     </motion.section>
@@ -59,58 +83,88 @@ function Card({ children, className = "" }: { children: React.ReactNode; classNa
 function Button({
   children,
   onClick,
-  variant = "primary",
+  variant = "filled",
   disabled,
   className = "",
   title,
 }: {
   children: React.ReactNode;
   onClick?: () => void;
-  variant?: "primary" | "ghost" | "danger";
+  variant?: "filled" | "tonal" | "text" | "danger";
   disabled?: boolean;
   className?: string;
   title?: string;
 }) {
   const styles = {
-    primary:
-      "bg-beam-500 text-white hover:bg-beam-400 dark:bg-beam-500/90 dark:hover:bg-beam-400 shadow-[0_0_24px_rgb(34_211_238/0.35)]",
-    ghost:
-      "border border-slate-300 text-slate-700 hover:border-beam-400 hover:text-beam-600 dark:border-slate-700 dark:text-slate-200 dark:hover:border-beam-400 dark:hover:text-beam-300",
-    danger: "border border-rose-300 text-rose-600 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-400 dark:hover:bg-rose-950/40",
+    filled: "bg-primary text-on-primary hover:brightness-110",
+    tonal: "bg-container text-on-container hover:brightness-125",
+    text: "text-primary hover:bg-high",
+    danger: "bg-danger/15 text-danger hover:bg-danger/25",
   }[variant];
   return (
     <motion.button
-      whileTap={{ scale: 0.96 }}
+      whileTap={{ scale: 0.95 }}
       title={title}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${styles} ${className}`}
+      className={`inline-flex min-h-11 items-center justify-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold transition disabled:opacity-40 ${styles} ${className}`}
     >
       {children}
     </motion.button>
   );
 }
 
-function Icon({ d, className = "h-5 w-5" }: { d: string; className?: string }) {
+/** Große Aktionskachel: Symbol oben, Beschriftung darunter. */
+function Tile({ icon, label, onClick, primary }: { icon: string; label: string; onClick: () => void; primary?: boolean }) {
   return (
-    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-      <path d={d} />
-    </svg>
+    <motion.button
+      whileTap={{ scale: 0.94, borderRadius: 18 }}
+      onClick={onClick}
+      style={{ borderRadius: 28 }}
+      className={`flex min-h-24 flex-col items-center justify-center gap-2 px-2 py-4 text-sm font-semibold transition hover:brightness-110 ${
+        primary ? "bg-primary text-on-primary" : "bg-container text-on-container"
+      }`}
+    >
+      <Icon d={icon} className="h-7 w-7" />
+      {label}
+    </motion.button>
   );
 }
 
-const icons = {
-  file: "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5",
-  folder: "M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
-  text: "M4 6h16M4 12h16M4 18h10",
-  scan: "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10",
-  gear: "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z",
-  up: "M12 19V5M5 12l7-7 7 7",
-  down: "M12 5v14M5 12l7 7 7-7",
-  phone: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zM11 18h2",
-  pc: "M3 4h18v12H3zM8 20h8M12 16v4",
-  clipboard: "M9 4h6v3H9zM8 5H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1h-2",
-};
+/** Auswahl aus wenigen Möglichkeiten (Material „segmented button“). */
+function Segmented<T extends string>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="flex gap-1 rounded-full bg-high p-1">
+      {options.map((o) => (
+        <button
+          key={o.id}
+          aria-pressed={value === o.id}
+          onClick={() => onChange(o.id)}
+          className={`min-h-10 flex-1 rounded-full px-3 text-sm font-medium transition ${value === o.id ? "bg-primary text-on-primary" : "text-muted hover:text-fg"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Switch({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <button
+      role="switch"
+      aria-checked={on}
+      onClick={onToggle}
+      className={`relative h-8 w-13 shrink-0 rounded-full border-2 transition ${on ? "border-primary bg-primary" : "border-line bg-high"}`}
+    >
+      <motion.span
+        animate={{ x: on ? 22 : 4, scale: on ? 1 : 0.7 }}
+        transition={{ type: "spring", stiffness: 600, damping: 34 }}
+        className={`absolute left-0 top-0.5 h-6 w-6 rounded-full ${on ? "bg-on-primary" : "bg-muted"}`}
+      />
+    </button>
+  );
+}
 
 // ---------------------------------------------------------------------------------------
 // Übertragungen
@@ -152,57 +206,52 @@ function TransferItem({ tr, rate, desktop }: { tr: TransferView; rate: number; d
   const active = tr.state === "running" || tr.state === "retrying" || tr.state === "preparing";
   const open = tr.state !== "done" && tr.state !== "failed";
   const eta = active && rate > 0 ? Math.max(0, (tr.bytes - tr.done) / rate) : null;
-  const tone =
-    tr.state === "done"
-      ? "text-emerald-600 dark:text-emerald-400"
-      : tr.state === "failed"
-        ? "text-rose-600 dark:text-rose-400"
-        : "text-beam-600 dark:text-beam-300";
+  const tone = tr.state === "done" ? "text-good" : tr.state === "failed" ? "text-danger" : "text-primary";
 
   return (
-    <motion.li layout initial={{ opacity: 0, x: 12 }} animate={{ opacity: 1, x: 0 }} exit={{ opacity: 0, x: -12 }} className="rounded-xl border border-slate-200 p-3.5 dark:border-slate-800">
+    <motion.li layout initial={{ opacity: 0, scale: 0.95 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.95 }} className="rounded-[22px] bg-high p-3.5">
       <div className="flex items-start gap-3">
-        <div className={`mt-0.5 rounded-lg p-1.5 ${tr.direction === "send" ? "bg-blue-500/10 text-blue-500" : "bg-beam-500/10 text-beam-500"}`}>
-          <Icon d={tr.direction === "send" ? icons.up : icons.down} className="h-4 w-4" />
+        <div className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl ${tr.state === "done" ? "bg-good/15 text-good" : tr.state === "failed" ? "bg-danger/15 text-danger" : "bg-container text-on-container"}`}>
+          <Icon d={tr.state === "done" ? icons.check : tr.direction === "send" ? icons.up : icons.down} />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-2">
-            <p className="truncate font-medium">{tr.label}</p>
-            <span className={`shrink-0 text-xs font-medium ${tone}`}>
+          <div className="flex items-center justify-between gap-2">
+            <p className="truncate font-semibold">{tr.label}</p>
+            {open && (
+              <button aria-label={t.cancel} title={t.cancel} className="-m-1.5 shrink-0 rounded-full p-1.5 text-muted hover:text-danger" onClick={() => api.cancel(tr.id)}>
+                <Icon d={icons.close} className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+          <p className="text-xs text-muted">
+            <span className={`font-semibold ${tone}`}>
               {stateLabel}
               {active && tr.bytes > 0 && ` ${Math.floor(pct)} %`}
-            </span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {tr.direction === "send" ? t.sent : t.received} · {tr.files > 1 ? `${tr.files} ${t.files} · ` : ""}
-            {formatBytes(tr.done)} / {formatBytes(tr.bytes)}
+            </span>{" "}
+            · {tr.direction === "send" ? t.sent : t.received} · {tr.files > 1 ? `${tr.files} ${t.files} · ` : ""}
+            {open ? `${formatBytes(tr.done)} / ${formatBytes(tr.bytes)}` : formatBytes(tr.bytes)}
             {active && rate > 0 && ` · ${formatBytes(rate)}/s`}
             {eta !== null && eta > 2 && ` · ${eta > 90 ? `${Math.round(eta / 60)} min` : `${Math.round(eta)} s`}`}
           </p>
-          {tr.state !== "done" && tr.state !== "failed" && (
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+          {open && (
+            <div className="mt-2.5 h-2 overflow-hidden rounded-full bg-line">
               <motion.div
-                className="h-full rounded-full bg-gradient-to-r from-beam-400 to-blue-500 shadow-[0_0_12px_rgb(34_211_238/0.6)]"
-                animate={{ width: `${tr.state === "waiting" ? 6 : Math.max(2, pct)}%` }}
+                className="h-full rounded-full bg-primary"
+                animate={{ width: `${tr.state === "waiting" ? 6 : Math.max(3, pct)}%` }}
                 transition={{ ease: "easeOut", duration: 0.4 }}
               />
             </div>
           )}
-          {open && (
-            <button className="mt-2 text-xs font-medium text-slate-500 hover:text-rose-500" onClick={() => api.cancel(tr.id)}>
-              {t.cancel}
-            </button>
-          )}
-          {tr.error && <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">{tr.error}</p>}
+          {tr.error && <p className="mt-1.5 text-xs text-danger">{tr.error}</p>}
           {tr.saved_to && (
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <code className="min-w-0 max-w-full break-all text-xs text-slate-500 dark:text-slate-400">{tr.saved_to}</code>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="min-w-0 max-w-full break-all text-xs text-muted">{tr.saved_to.replace(ANDROID_ROOT, "")}</span>
               {desktop && (
                 <>
-                  <button className="text-xs font-medium text-beam-600 hover:underline dark:text-beam-300" onClick={() => openPath(tr.saved_to!).catch(() => {})}>
+                  <button className="text-xs font-semibold text-primary hover:underline" onClick={() => openPath(tr.saved_to!).catch(() => {})}>
                     {t.open}
                   </button>
-                  <button className="text-xs font-medium text-beam-600 hover:underline dark:text-beam-300" onClick={() => revealItemInDir(tr.saved_to!).catch(() => {})}>
+                  <button className="text-xs font-semibold text-primary hover:underline" onClick={() => revealItemInDir(tr.saved_to!).catch(() => {})}>
                     {t.showInFolder}
                   </button>
                 </>
@@ -222,6 +271,7 @@ function SettingsPanel({
   info,
   overview,
   lang,
+  look,
   onClose,
   onLanguage,
   onInfo,
@@ -230,6 +280,7 @@ function SettingsPanel({
   info: AppInfo;
   overview: Overview | null;
   lang: string | null;
+  look: Appearance;
   onClose: () => void;
   onLanguage: (l: string | null) => void;
   onInfo: () => void;
@@ -255,88 +306,162 @@ function SettingsPanel({
     }
   }
 
+  const saveFolder = useCallback(
+    async (dir: string | null) => {
+      try {
+        await api.setDownloadDir(dir);
+        onInfo();
+        toast(t.folderSaved);
+      } catch (e) {
+        toast(String(e), "error");
+      }
+    },
+    [onInfo, toast, t],
+  );
+
+  // Ergebnis der Ordnerauswahl auf Android
+  useEffect(() => {
+    if (desktop) return;
+    window.__beamlinkFolder = (path, error) => {
+      if (error) toast(error === "denied" ? t.folderDenied : t.folderUnsupported, "error");
+      else if (path) saveFolder(path);
+    };
+    return () => {
+      delete window.__beamlinkFolder;
+    };
+  }, [desktop, saveFolder, toast, t]);
+
   async function chooseFolder() {
-    const dir = await openDialog({ directory: true, multiple: false, defaultPath: info.download_dir });
-    if (typeof dir === "string") {
-      await api.setDownloadDir(dir).catch((e) => toast(String(e), "error"));
-      onInfo();
+    if (!desktop) {
+      android.pickFolder();
+      return;
     }
+    const dir = await openDialog({ directory: true, multiple: false, defaultPath: info.download_dir });
+    if (typeof dir === "string") saveFolder(dir);
   }
 
+  const shownDir = desktop ? info.download_dir : info.download_dir.replace(ANDROID_ROOT, `${t.internalStorage}/`);
+  // Schnellauswahl auf dem Handy; die ersten beiden kann der Ordnerdialog von Android nicht anbieten.
+  const presets = ["Download/BeamLink", "Download", "Documents/BeamLink"];
+
+  const section = "rounded-[24px] bg-high p-4";
+  const heading = "mb-2.5 text-xs font-bold uppercase tracking-wider text-primary";
+
   return (
-    <motion.div className="fixed inset-0 z-40 flex justify-end bg-slate-950/40 backdrop-blur-sm" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
+    <motion.div className="fixed inset-0 z-40 flex justify-end bg-black/70" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose}>
       <motion.aside
-        className="safe-top safe-bottom h-full w-full max-w-sm overflow-y-auto border-l border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
-        initial={{ x: 40 }}
+        role="dialog"
+        aria-label={t.settings}
+        className="safe-top safe-bottom h-full w-full max-w-sm overflow-y-auto bg-surface px-4 sm:rounded-l-[28px]"
+        initial={{ x: 60 }}
         animate={{ x: 0 }}
-        exit={{ x: 40 }}
+        exit={{ x: 60 }}
+        transition={{ type: "spring", stiffness: 380, damping: 36 }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-6 flex items-center justify-between">
-          <h2 className="text-lg font-semibold">{t.settings}</h2>
-          <Button variant="ghost" onClick={onClose}>
-            {t.close}
-          </Button>
+        <div className="flex items-center justify-between py-3">
+          <h2 className="text-2xl font-bold">{t.settings}</h2>
+          <button aria-label={t.close} className="rounded-full bg-high p-3 hover:text-primary" onClick={onClose}>
+            <Icon d={icons.close} />
+          </button>
         </div>
 
-        <div className="space-y-6 text-sm">
-          <div>
-            <p className="mb-2 font-medium">{t.language}</p>
-            <select
-              value={lang ?? ""}
-              onChange={(e) => onLanguage(e.target.value || null)}
-              className="w-full rounded-xl border border-slate-300 bg-transparent px-3 py-2.5 dark:border-slate-700"
-            >
-              <option value="">{t.langSystem}</option>
-              <option value="de">Deutsch</option>
-              <option value="en">English</option>
-            </select>
-          </div>
-
-          <div>
-            <p className="mb-2 font-medium">{t.downloadFolder}</p>
-            <code className="block break-all rounded-xl bg-slate-100 px-3 py-2.5 text-xs dark:bg-slate-800">{info.download_dir}</code>
-            {desktop && (
-              <div className="mt-2 flex gap-2">
-                <Button variant="ghost" onClick={chooseFolder}>
-                  {t.change}
-                </Button>
-                {info.custom_download_dir && (
-                  <Button
-                    variant="ghost"
-                    onClick={async () => {
-                      await api.setDownloadDir(null);
-                      onInfo();
-                    }}
-                  >
-                    {t.reset}
-                  </Button>
-                )}
+        <div className="space-y-3 pb-4 text-sm">
+          <div className={section}>
+            <p className={heading}>{t.downloadFolder}</p>
+            <p className="break-all font-medium">{shownDir}</p>
+            {!desktop && (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {presets.map((p) => {
+                  const selected = info.download_dir === ANDROID_ROOT + p;
+                  return (
+                    <button
+                      key={p}
+                      aria-pressed={selected}
+                      onClick={() => saveFolder(ANDROID_ROOT + p)}
+                      className={`min-h-9 rounded-full px-3 text-xs font-semibold ${selected ? "bg-primary text-on-primary" : "border border-line text-fg"}`}
+                    >
+                      {p}
+                    </button>
+                  );
+                })}
               </div>
             )}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="tonal" onClick={chooseFolder}>
+                <Icon d={icons.folder} className="h-4 w-4" /> {desktop ? t.change : t.otherFolder}
+              </Button>
+              {info.custom_download_dir && (
+                <Button variant="text" onClick={() => saveFolder(null)}>
+                  {t.reset}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          <div className={section}>
+            <p className={heading}>{t.appearance}</p>
+            <Segmented
+              value={look.mode}
+              onChange={look.setMode}
+              options={[
+                { id: "dark", label: t.themeDark },
+                { id: "light", label: t.themeLight },
+                { id: "system", label: t.themeSystem },
+              ]}
+            />
+            <p className="mb-2 mt-4 font-medium">{t.accent}</p>
+            <div className="flex justify-between">
+              {accents.map((a) => (
+                <motion.button
+                  key={a.id}
+                  whileTap={{ scale: 0.88 }}
+                  aria-label={a.id}
+                  aria-pressed={look.accent === a.id}
+                  onClick={() => look.setAccent(a.id)}
+                  style={{ background: a.color }}
+                  className={`flex h-11 w-11 items-center justify-center text-black transition-[border-radius] ${look.accent === a.id ? "rounded-2xl ring-2 ring-fg ring-offset-2 ring-offset-high" : "rounded-full"}`}
+                >
+                  {look.accent === a.id && <Icon d={icons.check} />}
+                </motion.button>
+              ))}
+            </div>
+          </div>
+
+          <div className={section}>
+            <p className={heading}>{t.language}</p>
+            <Segmented
+              value={lang ?? "system"}
+              onChange={(v) => onLanguage(v === "system" ? null : v)}
+              options={[
+                { id: "system", label: t.themeSystem },
+                { id: "de", label: "Deutsch" },
+                { id: "en", label: "English" },
+              ]}
+            />
           </div>
 
           {desktop && autostart !== null && (
-            <label className="flex cursor-pointer items-start justify-between gap-4">
+            <div className={`${section} flex items-center justify-between gap-4`}>
               <span>
-                <span className="block font-medium">{t.autostart}</span>
-                <span className="text-xs text-slate-500 dark:text-slate-400">{t.autostartHint}</span>
+                <span className="block font-semibold">{t.autostart}</span>
+                <span className="text-xs text-muted">{t.autostartHint}</span>
               </span>
-              <input type="checkbox" checked={autostart} onChange={toggleAutostart} className="mt-1 h-5 w-5 accent-cyan-500" />
-            </label>
-          )}
-
-          {overview && desktop && (
-            <div>
-              <p className="mb-1 font-medium">{overview.relay_hosted ? t.relayOwn : t.relayPublic}</p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">{overview.relay_hosted ? t.relayOwnHint : t.relayPublicHint}</p>
-              {overview.relay_url && <code className="mt-1 block break-all text-xs text-slate-500">{overview.relay_url}</code>}
+              <Switch on={autostart} onToggle={toggleAutostart} />
             </div>
           )}
 
-          <div className="text-xs text-slate-500 dark:text-slate-400">
+          {overview && desktop && (
+            <div className={section}>
+              <p className="font-semibold">{overview.relay_hosted ? t.relayOwn : t.relayPublic}</p>
+              <p className="text-xs text-muted">{overview.relay_hosted ? t.relayOwnHint : t.relayPublicHint}</p>
+              {overview.relay_url && <p className="mt-1 break-all font-mono text-xs text-muted">{overview.relay_url}</p>}
+            </div>
+          )}
+
+          <p className="px-4 text-xs text-muted">
             {t.device}: {info.device.name} · {t.version} {info.version}
-          </div>
+          </p>
         </div>
       </motion.aside>
     </motion.div>
@@ -349,11 +474,13 @@ function SettingsPanel({
 function Main({
   info,
   lang,
+  look,
   onLanguage,
   onInfo,
 }: {
   info: AppInfo;
   lang: string | null;
+  look: Appearance;
   onLanguage: (l: string | null) => void;
   onInfo: () => void;
 }) {
@@ -546,78 +673,69 @@ function Main({
   }
 
   const finished = transfers.some((x) => x.state === "done" || x.state === "failed");
+  const field = "w-full rounded-[20px] bg-high p-4 text-sm placeholder:text-muted";
 
   // ----- Teile der Ansicht -----
 
   const pairingCard = desktop ? (
     <Card key="qr" className="text-center">
-      <h2 className="text-lg font-semibold">{t.scanTitle}</h2>
-      <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{t.scanHint}</p>
+      <h2 className="text-2xl font-bold">{t.scanTitle}</h2>
+      <p className="mt-1 text-sm text-muted">{t.scanHint}</p>
       <div className="mx-auto mt-5 w-full max-w-[280px]">
         {overview?.qr_svg ? (
           <motion.div
-            initial={{ scale: 0.92, opacity: 0 }}
+            initial={{ scale: 0.9, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
-            className="qr rounded-2xl bg-white p-2 glow"
+            className="qr rounded-[28px] bg-white p-3 ring-4 ring-primary"
             dangerouslySetInnerHTML={{ __html: overview.qr_svg }}
           />
         ) : (
-          <div className="flex aspect-square items-center justify-center rounded-2xl border border-dashed border-slate-300 text-sm text-slate-400 dark:border-slate-700">
-            {startError ? t.startFailed : t.starting}
-          </div>
+          <div className="flex aspect-square items-center justify-center rounded-[28px] bg-high text-sm text-muted">{startError ? t.startFailed : t.starting}</div>
         )}
       </div>
       {overview && (
-        <div className="mt-4 flex flex-col items-center gap-3">
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium ${
-              overview.relay_hosted ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-            }`}
+            className={`inline-flex min-h-11 items-center gap-2 rounded-full bg-high px-4 text-xs font-semibold ${overview.relay_hosted ? "text-good" : "text-danger"}`}
             title={overview.relay_hosted ? t.relayOwnHint : t.relayPublicHint}
           >
-            <span className={`h-1.5 w-1.5 rounded-full ${overview.relay_hosted ? "bg-emerald-500" : "bg-amber-500"}`} />
+            <span className="h-2 w-2 rounded-full bg-current" />
             {overview.relay_hosted ? t.relayOwn : t.relayPublic}
           </span>
           {overview.ticket && (
-            <button
-              className="text-xs text-slate-500 hover:text-beam-600 dark:hover:text-beam-300"
+            <Button
+              variant="text"
               onClick={async () => {
                 await writeText(overview.ticket!);
                 toast(t.copied);
               }}
             >
-              {t.copyCode}
-            </button>
+              <Icon d={icons.clipboard} className="h-4 w-4" /> {t.copyCode}
+            </Button>
           )}
         </div>
       )}
-      {startError && <p className="mt-3 text-xs text-rose-500">{startError}</p>}
+      {startError && <p className="mt-3 text-xs text-danger">{startError}</p>}
     </Card>
   ) : (
     <Card key="scan" className="text-center">
-      <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-beam-500/10 text-beam-500 glow">
-        <Icon d={icons.pc} className="h-8 w-8" />
+      <div className="mx-auto mb-4 flex h-20 w-20 items-center justify-center rounded-[28px] bg-container text-on-container">
+        <Icon d={icons.pc} className="h-10 w-10" />
       </div>
-      <h2 className="text-lg font-semibold">{t.guestTitle}</h2>
-      <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{t.guestHint}</p>
-      <div className="mt-5 flex flex-col gap-3">
-        <Button onClick={scan} disabled={pairing} className="py-3.5 text-base">
-          <Icon d={icons.scan} /> {pairing ? t.connecting : t.scan}
+      <h2 className="text-2xl font-bold">{t.guestTitle}</h2>
+      <p className="mt-1 text-sm text-muted">{t.guestHint}</p>
+      <div className="mt-6 flex flex-col gap-2">
+        <Button onClick={scan} disabled={pairing} className="min-h-16 text-base">
+          <Icon d={icons.scan} className="h-6 w-6" /> {pairing ? t.connecting : t.scan}
         </Button>
-        <button className="text-sm text-slate-500 hover:text-beam-600 dark:hover:text-beam-300" onClick={() => setShowPaste((v) => !v)}>
+        <Button variant="text" onClick={() => setShowPaste((v) => !v)}>
           {t.pasteCode}
-        </button>
+        </Button>
         <AnimatePresence>
           {showPaste && (
             <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="flex flex-col gap-2 overflow-hidden">
-              <textarea
-                value={pasteTicket}
-                onChange={(e) => setPasteTicket(e.target.value)}
-                placeholder={t.pastePlaceholder}
-                rows={3}
-                className="w-full rounded-xl border border-slate-300 bg-transparent p-3 font-mono text-xs dark:border-slate-700"
-              />
-              <Button variant="ghost" disabled={!pasteTicket.trim() || pairing} onClick={() => doPair(pasteTicket)}>
+              <textarea value={pasteTicket} onChange={(e) => setPasteTicket(e.target.value)} placeholder={t.pastePlaceholder} rows={3} className={`${field} font-mono text-xs`} />
+              <Button variant="tonal" disabled={!pasteTicket.trim() || pairing} onClick={() => doPair(pasteTicket)}>
                 {pairing ? t.connecting : t.connect}
               </Button>
             </motion.div>
@@ -625,11 +743,11 @@ function Main({
         </AnimatePresence>
       </div>
       {(pending.length > 0 || pendingTexts.length > 0) && (
-        <div className="mt-5 rounded-xl bg-beam-500/10 p-3 text-left text-sm">
-          <p className="font-medium">
+        <div className="mt-4 rounded-[20px] bg-container p-4 text-left text-sm text-on-container">
+          <p className="font-semibold">
             {t.pendingShared}: {pending.length + pendingTexts.length}
           </p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">{t.pendingSharedHint}</p>
+          <p className="text-xs opacity-80">{t.pendingSharedHint}</p>
         </div>
       )}
     </Card>
@@ -638,18 +756,15 @@ function Main({
   const connectedCard = (
     <Card key="connected">
       <div className="flex items-center gap-3">
-        <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl bg-beam-500/10 text-beam-500">
-          <Icon d={session.peer?.platform === "android" ? icons.phone : icons.pc} className="h-6 w-6" />
-          <span className={`absolute -right-0.5 -top-0.5 h-3 w-3 rounded-full ring-2 ring-white dark:ring-slate-900 ${session.reconnecting ? "bg-amber-400" : "bg-emerald-400"}`} />
+        <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-[20px] bg-primary text-on-primary">
+          <Icon d={session.peer?.platform === "android" ? icons.phone : icons.pc} className="h-7 w-7" />
+          <span className={`absolute -bottom-1 -right-1 h-4 w-4 rounded-full ring-4 ring-surface ${session.reconnecting ? "animate-pulse bg-danger" : "bg-good"}`} />
         </div>
         <div className="min-w-0 flex-1">
-          <p className="text-xs text-slate-500 dark:text-slate-400">{session.reconnecting ? t.reconnecting : t.connectedWith}</p>
-          <p className="truncate font-semibold">{session.peer?.name}</p>
+          <p className="text-xs text-muted">{session.reconnecting ? t.reconnecting : t.connectedWith}</p>
+          <p className="truncate text-lg font-bold">{session.peer?.name}</p>
           {session.path && (
-            <p
-              className={`mt-0.5 text-xs ${session.path === "direct" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}
-              title={session.path === "direct" ? t.pathDirectHint : t.pathRelayHint}
-            >
+            <p className={`text-xs font-semibold ${session.path === "direct" ? "text-good" : "text-primary"}`} title={session.path === "direct" ? t.pathDirectHint : t.pathRelayHint}>
               {session.path === "direct" ? t.pathDirect : t.pathRelay}
             </p>
           )}
@@ -662,42 +777,27 @@ function Main({
       {desktop && (
         <motion.div
           animate={{ scale: dragging ? 1.02 : 1 }}
-          className={`mt-5 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-8 text-center transition ${
-            dragging ? "border-beam-400 bg-beam-500/10 glow" : "border-slate-300 dark:border-slate-700"
+          className={`mt-5 flex flex-col items-center justify-center rounded-[24px] border-2 border-dashed px-4 py-9 text-center transition ${
+            dragging ? "border-primary bg-container text-on-container" : "border-line text-muted"
           }`}
         >
-          <Icon d={icons.up} className={`h-7 w-7 ${dragging ? "text-beam-400" : "text-slate-400"}`} />
-          <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">{dragging ? t.dropActive : t.dropHere}</p>
+          <Icon d={icons.up} className="h-8 w-8" />
+          <p className="mt-2 text-sm">{dragging ? t.dropActive : t.dropHere}</p>
         </motion.div>
       )}
 
-      <div className={`mt-4 grid gap-2 ${desktop ? "grid-cols-3" : "grid-cols-2"}`}>
-        <Button onClick={() => pickFiles(false)} className="py-3">
-          <Icon d={icons.file} /> {t.sendFiles}
-        </Button>
-        {desktop && (
-          <Button variant="ghost" onClick={() => pickFiles(true)} className="py-3">
-            <Icon d={icons.folder} /> {t.sendFolder}
-          </Button>
-        )}
-        <Button variant="ghost" onClick={() => setShowText((v) => !v)} className="py-3">
-          <Icon d={icons.text} /> {t.sendText}
-        </Button>
+      <div className={`mt-4 grid gap-2.5 ${desktop ? "grid-cols-3" : "grid-cols-2"}`}>
+        <Tile primary icon={icons.file} label={t.sendFiles} onClick={() => pickFiles(false)} />
+        {desktop && <Tile icon={icons.folder} label={t.sendFolder} onClick={() => pickFiles(true)} />}
+        <Tile icon={icons.text} label={t.sendText} onClick={() => setShowText((v) => !v)} />
       </div>
 
       <AnimatePresence>
         {showText && (
           <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: "auto", opacity: 1 }} exit={{ height: 0, opacity: 0 }} className="overflow-hidden">
-            <textarea
-              autoFocus
-              value={textDraft}
-              onChange={(e) => setTextDraft(e.target.value)}
-              placeholder={t.textPlaceholder}
-              rows={3}
-              className="mt-4 w-full rounded-xl border border-slate-300 bg-transparent p-3 text-sm dark:border-slate-700"
-            />
-            <div className="mt-2 flex justify-between gap-2">
-              <Button variant="ghost" onClick={sendClipboard}>
+            <textarea autoFocus value={textDraft} onChange={(e) => setTextDraft(e.target.value)} placeholder={t.textPlaceholder} rows={3} className={`mt-4 ${field}`} />
+            <div className="mt-2 flex flex-wrap justify-between gap-2">
+              <Button variant="text" onClick={sendClipboard}>
                 <Icon d={icons.clipboard} className="h-4 w-4" /> {t.sendClipboard}
               </Button>
               <Button disabled={!textDraft.trim()} onClick={() => sendText(textDraft)}>
@@ -707,25 +807,25 @@ function Main({
           </motion.div>
         )}
       </AnimatePresence>
-      <p className="mt-4 text-center text-xs text-slate-400">{t.sessionHint}</p>
+      <p className="mt-4 text-center text-xs text-muted">{t.sessionHint}</p>
     </Card>
   );
 
   const textsCard = texts.length > 0 && (
     <Card key="texts">
-      <h3 className="mb-3 font-semibold">{t.receivedTexts}</h3>
+      <h3 className="mb-3 text-lg font-bold">{t.receivedTexts}</h3>
       <ul className="space-y-2">
         {texts.map((x) => (
-          <li key={x.id} className="rounded-xl bg-slate-100 p-3 text-sm dark:bg-slate-800/70">
+          <li key={x.id} className="rounded-[20px] bg-high p-4 text-sm">
             <p className="whitespace-pre-wrap break-words">{x.text}</p>
-            <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500">
+            <div className="mt-1.5 flex items-center justify-between text-xs text-muted">
               <span>
                 {x.from} · {x.at.toLocaleTimeString()}
               </span>
               <button
-                className="font-medium text-beam-600 dark:text-beam-300"
+                className="font-semibold text-primary"
                 onClick={async () => {
-                    await writeText(x.text);
+                  await writeText(x.text);
                   toast(t.copiedToClipboard);
                 }}
               >
@@ -741,10 +841,10 @@ function Main({
   const transfersCard = (
     <Card key="transfers">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="font-semibold">{t.transfers}</h3>
+        <h3 className="text-lg font-bold">{t.transfers}</h3>
         {finished && (
           <button
-            className="text-xs text-slate-500 hover:text-beam-600 dark:hover:text-beam-300"
+            className="text-xs font-semibold text-primary"
             onClick={async () => {
               await api.clearFinished();
               setTransfers((l) => l.filter((x) => x.state !== "done" && x.state !== "failed"));
@@ -755,9 +855,9 @@ function Main({
         )}
       </div>
       {transfers.length === 0 ? (
-        <p className="py-6 text-center text-sm text-slate-400">{t.noTransfers}</p>
+        <p className="py-8 text-center text-sm text-muted">{t.noTransfers}</p>
       ) : (
-        <ul className="space-y-2.5">
+        <ul className="space-y-2">
           <AnimatePresence initial={false}>
             {transfers.map((tr) => (
               <TransferItem key={tr.id} tr={tr} rate={rates.get(tr.id) ?? 0} desktop={desktop} />
@@ -771,17 +871,17 @@ function Main({
   if (scanning) {
     return (
       <div className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-6 overflow-hidden px-6 text-white">
-        <p className="relative z-10 text-center text-lg font-semibold">{t.guestTitle}</p>
-        <div className="relative z-0 aspect-square w-[min(72vw,60vh)] rounded-3xl border-2 border-beam-400 shadow-[0_0_0_200vmax_rgba(2,6,23,0.94),0_0_40px_rgba(34,211,238,0.6)]">
+        <p className="relative z-10 text-center text-2xl font-bold">{t.guestTitle}</p>
+        <div className="relative z-0 aspect-square w-[min(72vw,60vh)] rounded-[36px] border-4 border-primary shadow-[0_0_0_200vmax_rgba(0,0,0,0.94)]">
           <motion.div
-            className="absolute inset-x-4 h-0.5 rounded-full bg-beam-300 shadow-[0_0_16px_rgba(34,211,238,0.9)]"
+            className="absolute inset-x-5 h-1 rounded-full bg-primary"
             initial={{ top: "8%" }}
-            animate={{ top: ["8%", "92%", "8%"] }}
+            animate={{ top: ["8%", "91%", "8%"] }}
             transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }}
           />
         </div>
-        <p className="relative z-10 text-center text-sm text-slate-300">{t.guestHint}</p>
-        <Button variant="ghost" onClick={cancelScan} className="relative z-10 !text-white">
+        <p className="relative z-10 text-center text-sm text-neutral-300">{t.guestHint}</p>
+        <Button variant="tonal" onClick={cancelScan} className="relative z-10">
           {t.close}
         </Button>
       </div>
@@ -789,26 +889,27 @@ function Main({
   }
 
   return (
-    <div className="backdrop-glow min-h-full">
-      <div className="safe-top safe-bottom mx-auto flex min-h-full max-w-5xl flex-col px-4 sm:px-6">
-        <header className="flex items-center justify-between py-3">
-          <Logo />
-          <button
-            aria-label={t.settings}
-            className="rounded-xl p-2 text-slate-500 hover:bg-slate-200/60 hover:text-beam-600 dark:hover:bg-slate-800 dark:hover:text-beam-300"
-            onClick={() => setShowSettings(true)}
-          >
-            <Icon d={icons.gear} />
-          </button>
+    <div className="min-h-full">
+      <div className="safe-top safe-bottom mx-auto flex min-h-full max-w-5xl flex-col px-3 sm:px-6">
+        <header className="flex items-center justify-between px-1 py-3">
+          <div className="flex items-center gap-3">
+            <Mark />
+            <div>
+              <h1 className="text-2xl font-bold leading-tight tracking-tight">BeamLink</h1>
+              <p className="text-xs text-muted">{t.tagline}</p>
+            </div>
+          </div>
+          <motion.button whileTap={{ scale: 0.9 }} aria-label={t.settings} className="rounded-full bg-surface p-3 hover:text-primary" onClick={() => setShowSettings(true)}>
+            <Icon d={icons.settings} />
+          </motion.button>
         </header>
-        <p className="mb-5 text-sm text-slate-500 dark:text-slate-400">{t.tagline}</p>
 
-        <div className={`grid flex-1 grid-cols-1 gap-5 ${desktop ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
-          <div className="space-y-5">
+        <div className={`mt-2 grid flex-1 grid-cols-1 content-start gap-3 ${desktop ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
+          <div className="space-y-3">
             <AnimatePresence mode="popLayout">{session.connected ? connectedCard : pairingCard}</AnimatePresence>
             {!desktop && textsCard}
           </div>
-          <div className="space-y-5">
+          <div className="space-y-3">
             {transfersCard}
             {desktop && textsCard}
           </div>
@@ -820,12 +921,11 @@ function Main({
           {toasts.map((x) => (
             <motion.div
               key={x.id}
-              initial={{ opacity: 0, y: 12, scale: 0.96 }}
+              role="status"
+              initial={{ opacity: 0, y: 16, scale: 0.94 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8 }}
-              className={`pointer-events-auto max-w-md rounded-xl px-4 py-2.5 text-sm shadow-lg ${
-                x.tone === "error" ? "bg-rose-600 text-white" : "bg-slate-900 text-white dark:bg-white dark:text-slate-900"
-              }`}
+              className={`pointer-events-auto w-full max-w-md rounded-2xl px-5 py-3.5 text-sm font-medium shadow-lg shadow-black/50 ${x.tone === "error" ? "bg-danger text-white" : "bg-fg text-bg"}`}
             >
               {x.text}
             </motion.div>
@@ -835,15 +935,7 @@ function Main({
 
       <AnimatePresence>
         {showSettings && (
-          <SettingsPanel
-            info={info}
-            overview={overview}
-            lang={lang}
-            onClose={() => setShowSettings(false)}
-            onLanguage={onLanguage}
-            onInfo={onInfo}
-            toast={toast}
-          />
+          <SettingsPanel info={info} overview={overview} lang={lang} look={look} onClose={() => setShowSettings(false)} onLanguage={onLanguage} onInfo={onInfo} toast={toast} />
         )}
       </AnimatePresence>
     </div>
@@ -853,6 +945,7 @@ function Main({
 export default function App() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [lang, setLang] = useState<string | null>(null);
+  const look = useAppearance();
 
   const loadInfo = useCallback(() => {
     api.appInfo().then((i) => {
@@ -869,18 +962,21 @@ export default function App() {
   }, [effective]);
 
   return (
-    <I18nContext.Provider value={dictionaries[effective]}>
-      {info && (
-        <Main
-          info={info}
-          lang={lang}
-          onLanguage={(l) => {
-            setLang(l);
-            api.setLanguage(l);
-          }}
-          onInfo={loadInfo}
-        />
-      )}
-    </I18nContext.Provider>
+    <MotionConfig reducedMotion="user">
+      <I18nContext.Provider value={dictionaries[effective]}>
+        {info && (
+          <Main
+            info={info}
+            lang={lang}
+            look={look}
+            onLanguage={(l) => {
+              setLang(l);
+              api.setLanguage(l);
+            }}
+            onInfo={loadInfo}
+          />
+        )}
+      </I18nContext.Provider>
+    </MotionConfig>
   );
 }

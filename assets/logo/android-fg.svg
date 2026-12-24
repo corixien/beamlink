@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024"><g transform="translate(512 512) scale(0.74) rotate(-45) translate(-512 -512)">
+  <defs>
+    <mask id="cutA" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="white"/>
+      <g clip-path="url(#top)"><rect x="444" y="384" width="400" height="256" rx="128" fill="none" stroke="black" stroke-width="164"/></g>
+    </mask>
+    <mask id="cutB" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
+      <rect width="1024" height="1024" fill="white"/>
+      <g clip-path="url(#bottom)"><rect x="180" y="384" width="400" height="256" rx="128" fill="none" stroke="black" stroke-width="164"/></g>
+    </mask>
+    <clipPath id="top"><rect x="0" y="0" width="1024" height="512"/></clipPath>
+    <clipPath id="bottom"><rect x="0" y="512" width="1024" height="512"/></clipPath>
+  </defs>
+  <g mask="url(#cutA)"><rect x="180" y="384" width="400" height="256" rx="128" fill="none" stroke="#2F7BFF" stroke-width="104"/></g>
+  <g mask="url(#cutB)"><rect x="444" y="384" width="400" height="256" rx="128" fill="none" stroke="#00F08A" stroke-width="104"/></g>
+</g></svg>

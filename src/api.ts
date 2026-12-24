@@ -82,9 +82,12 @@ declare global {
       pickFiles: () => void;
       ready: () => void;
       setStatus: (connected: boolean, text: string) => void;
+      pickFolder: () => void;
+      setDarkBars: (dark: boolean) => void;
     };
     __beamlinkFiles?: (files: SharedFile[]) => void;
     __beamlinkText?: (text: string) => void;
+    __beamlinkFolder?: (path: string | null, error: "unsupported" | "denied" | null) => void;
   }
 }
 
@@ -98,6 +101,9 @@ export const android = {
     window.__beamlinkFiles = cb;
     window.BeamLinkAndroid?.ready();
   },
+  /** Öffnet die Ordnerauswahl; das Ergebnis kommt über `window.__beamlinkFolder`. */
+  pickFolder: () => window.BeamLinkAndroid?.pickFolder(),
+  setDarkBars: (dark: boolean) => window.BeamLinkAndroid?.setDarkBars(dark),
   toPaths: (files: SharedFile[]) => files.map((f) => `fd:${f.fd}:${f.size}:${f.name}`),
 };
 

@@ -7,11 +7,16 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
+import androidx.core.view.WindowCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,7 +40,9 @@ class MainActivity : TauriActivity() {
   private val pendingTexts = mutableListOf<String>()
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    // Schwarzer Hintergrund: helle Symbole, bis die Oberfläche etwas anderes meldet.
+    val bars = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+    enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
     saveDeviceName()
     super.onCreate(savedInstanceState)
     startTransferService()
@@ -88,12 +95,74 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
+    fun pickFolder() {
+      runOnUiThread { chooseFolder() }
+    }
+
+    @JavascriptInterface
+    fun setDarkBars(dark: Boolean) {
+      runOnUiThread {
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+          isAppearanceLightStatusBars = !dark
+          isAppearanceLightNavigationBars = !dark
+        }
+      }
+    }
+
+    @JavascriptInterface
     fun ready() {
       runOnUiThread {
         jsReady = true
         flush()
       }
     }
+  }
+
+  /** Speicherort wählen. Rust schreibt direkt in Dateien, braucht also einen echten Pfad. */
+  private fun chooseFolder() {
+    launchActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)) { result ->
+      if (result?.resultCode != Activity.RESULT_OK) return@launchActivityForResult
+      val uri = result.data?.data ?: return@launchActivityForResult
+      val path = treeToPath(uri)
+      when {
+        path == null -> deliverFolder(null, "unsupported")
+        !needsAllFilesAccess(path) -> deliverFolder(path, null)
+        Build.VERSION.SDK_INT < 30 -> deliverFolder(null, "unsupported")
+        Environment.isExternalStorageManager() -> deliverFolder(path, null)
+        else -> requestAllFilesAccess(path)
+      }
+    }
+  }
+
+  private fun treeToPath(uri: Uri): String? {
+    if (uri.authority != "com.android.externalstorage.documents") return null
+    val parts = DocumentsContract.getTreeDocumentId(uri).split(':', limit = 2)
+    val base = when (parts[0]) {
+      "primary" -> Environment.getExternalStorageDirectory().path
+      "home" -> Environment.getExternalStorageDirectory().path + "/Documents"
+      else -> "/storage/" + parts[0]
+    }
+    val rest = parts.getOrElse(1) { "" }
+    return if (rest.isEmpty()) base else "$base/$rest"
+  }
+
+  // In Download und Documents darf jede App eigene Dateien anlegen, sonst braucht es die Freigabe.
+  private fun needsAllFilesAccess(path: String): Boolean {
+    val root = Environment.getExternalStorageDirectory().path
+    return listOf("$root/Download", "$root/Documents").none { path == it || path.startsWith("$it/") }
+  }
+
+  @RequiresApi(30)
+  private fun requestAllFilesAccess(path: String) {
+    val settings = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))
+    launchActivityForResult(settings) { _ ->
+      if (Environment.isExternalStorageManager()) deliverFolder(path, null) else deliverFolder(null, "denied")
+    }
+  }
+
+  private fun deliverFolder(path: String?, error: String?) {
+    val js = { v: String? -> if (v == null) "null" else JSONObject.quote(v) }
+    webView?.evaluateJavascript("window.__beamlinkFolder && window.__beamlinkFolder(${js(path)}, ${js(error)})", null)
   }
 
   /** Gerätename aus den Einstellungen; Rust liest ihn aus dem Datenordner. */

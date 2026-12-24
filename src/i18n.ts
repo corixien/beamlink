@@ -74,6 +74,16 @@ const de = {
   pendingSharedHint: "Koppel dich mit deinem PC, dann geht es automatisch los.",
   notConnected: "Nicht verbunden",
   scanFailed: "Scannen fehlgeschlagen",
+  appearance: "Darstellung",
+  themeDark: "Schwarz",
+  themeLight: "Hell",
+  themeSystem: "System",
+  accent: "Farbe",
+  otherFolder: "Anderer Ordner …",
+  internalStorage: "Interner Speicher",
+  folderSaved: "Speicherort geändert",
+  folderUnsupported: "Dieser Ort geht nicht. Wähle einen Ordner auf dem Handy oder der SD-Karte.",
+  folderDenied: "Ohne die Freigabe „Alle Dateien“ geht nur Download oder Documents.",
 };
 
 type Dict = typeof de;
@@ -150,6 +160,16 @@ const en: Dict = {
   pendingSharedHint: "Pair with your PC and it starts automatically.",
   notConnected: "Not connected",
   scanFailed: "Scan failed",
+  appearance: "Appearance",
+  themeDark: "Black",
+  themeLight: "Light",
+  themeSystem: "System",
+  accent: "Color",
+  otherFolder: "Other folder …",
+  internalStorage: "Internal storage",
+  folderSaved: "Save location changed",
+  folderUnsupported: "This location does not work. Pick a folder on the phone or SD card.",
+  folderDenied: "Without \"All files\" access only Download or Documents work.",
 };
 
 export const dictionaries: Record<Lang, Dict> = { de, en };

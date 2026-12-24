@@ -60,7 +60,8 @@ class BeamLinkService : Service() {
       PendingIntent.FLAG_IMMUTABLE
     )
     return NotificationCompat.Builder(this, CHANNEL)
-      .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+      .setSmallIcon(R.drawable.ic_stat_beamlink)
+      .setColor(0xFF2F7BFF.toInt())
       .setContentTitle("BeamLink")
       .setContentText(text)
       .setContentIntent(open)

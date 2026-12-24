@@ -6,7 +6,7 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 - Tauri 2 (Rust-Kern + Web-Frontend), Ziele: Windows und Android (später evtl. macOS/Linux/iOS)
 - Verbindung: iroh (QUIC, Hole-Punching, Relay-Fallback), Dateien: iroh-blobs (BLAKE3, fortsetzbar)
 - Frontend: React + TypeScript + Vite, Tailwind, Framer Motion, i18n Deutsch/Englisch
-- UI: futuristisch-dunkel mit Glow, Cyan-Akzent, Hell/Dunkel nach System
+- UI (seit 0.3.0, Nutzerwunsch): Material-You-Stil auf Schwarz mit knalligen, kühlen Akzenten (Blau Standard, Cyan, Mint, Rot, Orange). Kein Gelb, kein Lila, keine blassen Google-Töne. Theme Schwarz (Standard)/Hell/System
 
 ## Entscheidungen (Spec)
 - Kopplung: pro Gerät eine aktive Verbindung, neuer Scan ersetzt die alte, Sitzung endet nach 5 Min Inaktivität (laufende Übertragung hält sie offen)
@@ -86,6 +86,11 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 - `tests/slowlink.rs`: lokales Relay hinter gedrosseltem Proxy (Kappen, Funkloch, Abbrechen, Trennen), ohne Internetlast
 - `src-tauri/target` wächst schnell auf Dutzende GB → gelegentlich `cargo clean`
 - Offen: Tunnel-URL wechselt je Start (fester Name bräuchte Konto + Domain)
+
+## Design und Speicherort (0.3.0)
+- Farb-Tokens in `src/App.css`, Theme/Akzent in `src/theme.ts` (localStorage), Android-Statusleiste über Brücke `setDarkBars`
+- Logo: `assets/logo/gen.py` erzeugt die SVGs, danach `pnpm tauri icon assets/logo/manifest.json`
+- Android-Speicherort: Schnellauswahl (Download/BeamLink, Download, Documents/BeamLink) oder Ordnerdialog (`pickFolder` → echter Pfad). Außerhalb von Download/Documents wird `MANAGE_EXTERNAL_STORAGE` angefragt
 
 ## Konventionen
 - Keine Secrets im Repo (Keystore, Passwörter nur lokal oder als GitHub-Secrets)
