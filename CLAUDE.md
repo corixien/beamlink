@@ -90,6 +90,7 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 ## Design und Speicherort (0.3.0)
 - Farb-Tokens in `src/App.css`, Theme/Akzent in `src/theme.ts` (localStorage), Android-Statusleiste über Brücke `setDarkBars`
 - Logo: `assets/logo/gen.py` erzeugt die SVGs, danach `pnpm tauri icon assets/logo/manifest.json`
+- Nach Logo-Wechsel zeigen Windows und One UI das alte Symbol aus dem Cache: Windows `scripts/refresh-icons.ps1` (im echten Terminal), Handy neu starten
 - Android-Speicherort: Schnellauswahl (Download/BeamLink, Download, Documents/BeamLink) oder Ordnerdialog (`pickFolder` → echter Pfad). Außerhalb von Download/Documents wird `MANAGE_EXTERNAL_STORAGE` angefragt
 
 ## Konventionen
