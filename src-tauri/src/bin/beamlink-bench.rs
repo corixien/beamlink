@@ -73,7 +73,8 @@ async fn main() -> Result<()> {
             };
             let data = std::env::temp_dir().join(format!("beamlink-host-{}", std::process::id()));
             let me = engine::Peer { name: "BeamLink-CLI".into(), platform: "windows".into() };
-            let engine = engine::Engine::start(node, &data, engine::Role::Host, me, dir.into()).await?;
+            let dir = std::path::absolute(dir)?;
+            let engine = engine::Engine::start(node, &data, engine::Role::Host, me, dir).await?;
             let mut events = engine.subscribe();
             println!("TICKET {}", engine.node().info().ticket);
             // Eingaben zum Testen: `send <pfad>` oder `text <inhalt>`.
