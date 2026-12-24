@@ -12,7 +12,7 @@ Dateien beliebiger Größe direkt zwischen Windows-PC und Android-Handy übertra
 2. BeamLink auf dem Handy öffnen und den Code scannen.
 3. Dateien, Ordner oder Text in beide Richtungen schicken: am PC per Knopf oder Drag & Drop, am Handy per Knopf oder über „Teilen“ in jeder App.
 
-Empfangenes landet im Download-Ordner (Handy: `Download/BeamLink`), Text zusätzlich in der Zwischenablage. Abgebrochene Übertragungen setzen von selbst fort. Ohne Aktivität endet die Sitzung nach 5 Minuten.
+Empfangenes landet im Download-Ordner (Handy: `Download/BeamLink`), Text zusätzlich in der Zwischenablage. Abgebrochene Übertragungen setzen von selbst fort, laufende lassen sich abbrechen. Ohne Aktivität endet die Sitzung nach 5 Minuten.
 
 Außerhalb des gleichen WLANs läuft der Verkehr über ein Relay, das der PC selbst betreibt (Cloudflare-Quick-Tunnel, ohne Konto). Die Daten sind Ende-zu-Ende verschlüsselt.
 

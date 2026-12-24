@@ -149,7 +149,8 @@ function TransferItem({ tr, rate, desktop }: { tr: TransferView; rate: number; d
     done: t.stDone,
     failed: t.stFailed,
   }[tr.state];
-  const active = tr.state === "running" || tr.state === "retrying";
+  const active = tr.state === "running" || tr.state === "retrying" || tr.state === "preparing";
+  const open = tr.state !== "done" && tr.state !== "failed";
   const eta = active && rate > 0 ? Math.max(0, (tr.bytes - tr.done) / rate) : null;
   const tone =
     tr.state === "done"
@@ -167,7 +168,10 @@ function TransferItem({ tr, rate, desktop }: { tr: TransferView; rate: number; d
         <div className="min-w-0 flex-1">
           <div className="flex items-baseline justify-between gap-2">
             <p className="truncate font-medium">{tr.label}</p>
-            <span className={`shrink-0 text-xs font-medium ${tone}`}>{stateLabel}</span>
+            <span className={`shrink-0 text-xs font-medium ${tone}`}>
+              {stateLabel}
+              {active && tr.bytes > 0 && ` ${Math.floor(pct)} %`}
+            </span>
           </div>
           <p className="text-xs text-slate-500 dark:text-slate-400">
             {tr.direction === "send" ? t.sent : t.received} · {tr.files > 1 ? `${tr.files} ${t.files} · ` : ""}
@@ -179,15 +183,20 @@ function TransferItem({ tr, rate, desktop }: { tr: TransferView; rate: number; d
             <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
               <motion.div
                 className="h-full rounded-full bg-gradient-to-r from-beam-400 to-blue-500 shadow-[0_0_12px_rgb(34_211_238/0.6)]"
-                animate={{ width: `${tr.state === "preparing" || tr.state === "waiting" ? 6 : pct}%` }}
+                animate={{ width: `${tr.state === "waiting" ? 6 : Math.max(2, pct)}%` }}
                 transition={{ ease: "easeOut", duration: 0.4 }}
               />
             </div>
           )}
+          {open && (
+            <button className="mt-2 text-xs font-medium text-slate-500 hover:text-rose-500" onClick={() => api.cancel(tr.id)}>
+              {t.cancel}
+            </button>
+          )}
           {tr.error && <p className="mt-1.5 text-xs text-rose-600 dark:text-rose-400">{tr.error}</p>}
           {tr.saved_to && (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <code className="truncate text-xs text-slate-500 dark:text-slate-400">{tr.saved_to}</code>
+              <code className="min-w-0 max-w-full break-all text-xs text-slate-500 dark:text-slate-400">{tr.saved_to}</code>
               {desktop && (
                 <>
                   <button className="text-xs font-medium text-beam-600 hover:underline dark:text-beam-300" onClick={() => openPath(tr.saved_to!).catch(() => {})}>
@@ -366,7 +375,21 @@ function Main({
   const [pending, setPending] = useState<SharedFile[]>([]);
   const nextId = useRef(1);
   const rates = useRates(transfers);
-  const session: SessionView = overview?.session ?? { connected: false, peer: null, reconnecting: false };
+  const session: SessionView = overview?.session ?? { connected: false, peer: null, reconnecting: false, path: null };
+
+  // Android: Benachrichtigung zeigt den Stand und hält das Gerät während der Sitzung wach.
+  const running = transfers.filter((x) => x.state !== "done" && x.state !== "failed");
+  const runningBytes = running.reduce((n, x) => n + x.bytes, 0);
+  const status = running.length
+    ? `${t.notifTransfer} ${runningBytes ? Math.floor((running.reduce((n, x) => n + x.done, 0) / runningBytes) * 100) : 0} %`
+    : session.connected
+      ? `${t.notifConnected} ${session.peer?.name ?? ""}`
+      : t.notifIdle;
+  // Auch die Bytes beobachten, damit die Wachhalte-Sperre bei langen Übertragungen erneuert wird.
+  const runningDone = Math.floor(running.reduce((n, x) => n + x.done, 0) / (4 * 1024 * 1024));
+  useEffect(() => {
+    android.setStatus(session.connected, status);
+  }, [session.connected, status, runningDone]);
 
   const toast = useCallback((text: string, tone: "ok" | "error" = "ok") => {
     const id = nextId.current++;
@@ -622,6 +645,14 @@ function Main({
         <div className="min-w-0 flex-1">
           <p className="text-xs text-slate-500 dark:text-slate-400">{session.reconnecting ? t.reconnecting : t.connectedWith}</p>
           <p className="truncate font-semibold">{session.peer?.name}</p>
+          {session.path && (
+            <p
+              className={`mt-0.5 text-xs ${session.path === "direct" ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"}`}
+              title={session.path === "direct" ? t.pathDirectHint : t.pathRelayHint}
+            >
+              {session.path === "direct" ? t.pathDirect : t.pathRelay}
+            </p>
+          )}
         </div>
         <Button variant="danger" onClick={() => api.disconnect()}>
           {t.disconnect}
@@ -772,7 +803,7 @@ function Main({
         </header>
         <p className="mb-5 text-sm text-slate-500 dark:text-slate-400">{t.tagline}</p>
 
-        <div className={`grid flex-1 gap-5 ${desktop ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
+        <div className={`grid flex-1 grid-cols-1 gap-5 ${desktop ? "md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" : ""}`}>
           <div className="space-y-5">
             <AnimatePresence mode="popLayout">{session.connected ? connectedCard : pairingCard}</AnimatePresence>
             {!desktop && textsCard}

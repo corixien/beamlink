@@ -76,8 +76,20 @@ async fn main() -> Result<()> {
             let engine = engine::Engine::start(node, &data, engine::Role::Host, me, dir.into()).await?;
             let mut events = engine.subscribe();
             println!("TICKET {}", engine.node().info().ticket);
+            // Eingaben zum Testen: `send <pfad>` oder `text <inhalt>`.
+            let mut input = tokio::io::AsyncBufReadExt::lines(tokio::io::BufReader::new(tokio::io::stdin()));
             loop {
                 tokio::select! {
+                    Ok(Some(line)) = input.next_line() => {
+                        let result = match line.trim().split_once(' ') {
+                            Some(("send", path)) => engine.send(vec![engine::Source::Path(path.into())]).await.map(drop),
+                            Some(("text", text)) => engine.send_text(text.into()).await,
+                            _ => Err(anyhow::anyhow!("send <pfad> oder text <inhalt>")),
+                        };
+                        if let Err(e) = result {
+                            println!("FEHLER {e:#}");
+                        }
+                    }
                     ev = events.recv() => match ev {
                         Ok(engine::Event::Session { state }) => {
                             println!("SESSION {}", serde_json::to_string(&state)?);
@@ -85,7 +97,11 @@ async fn main() -> Result<()> {
                                 println!("TICKET {}", engine.node().info().ticket);
                             }
                         }
-                        Ok(engine::Event::Transfer { transfer }) => println!("TRANSFER {}", serde_json::to_string(&transfer)?),
+                        Ok(engine::Event::Transfer { transfer }) => println!(
+                            "TRANSFER {} {}/{} {:?} {}",
+                            transfer.label, transfer.done, transfer.bytes, transfer.state,
+                            engine.session_view().path.unwrap_or_default()
+                        ),
                         Ok(engine::Event::Text { from, text }) => println!("TEXT {from}: {text}"),
                         Ok(engine::Event::Log { line }) => println!("LOG {line}"),
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}

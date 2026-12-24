@@ -8,12 +8,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
  * BeamLink-Hauptaktivität.
@@ -34,6 +36,7 @@ class MainActivity : TauriActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
+    saveDeviceName()
     super.onCreate(savedInstanceState)
     startTransferService()
     handleIntent(intent)
@@ -80,11 +83,26 @@ class MainActivity : TauriActivity() {
     }
 
     @JavascriptInterface
+    fun setStatus(connected: Boolean, text: String) {
+      runOnUiThread { BeamLinkService.setStatus(connected, text) }
+    }
+
+    @JavascriptInterface
     fun ready() {
       runOnUiThread {
         jsReady = true
         flush()
       }
+    }
+  }
+
+  /** Gerätename aus den Einstellungen; Rust liest ihn aus dem Datenordner. */
+  private fun saveDeviceName() {
+    try {
+      val name = Settings.Global.getString(contentResolver, "device_name") ?: return
+      File(applicationInfo.dataDir, "device_name").writeText(name)
+    } catch (e: Exception) {
+      android.util.Log.w("BeamLink", "Gerätename nicht lesbar", e)
     }
   }
 

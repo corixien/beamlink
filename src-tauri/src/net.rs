@@ -351,6 +351,12 @@ async fn relay_bench(mut remote: EndpointAddr, bytes: u64, relays: Vec<RelayUrl>
     res
 }
 
+/// "direct" oder "relay" – der Pfad, über den gerade gesendet wird.
+pub fn path_kind(conn: &Connection) -> Option<String> {
+    let kind = selected_path(conn).0;
+    (kind != "unknown").then_some(kind)
+}
+
 fn selected_path(conn: &Connection) -> (String, String, f64) {
     let paths = conn.paths();
     match paths.iter().find(|p| p.is_selected()) {

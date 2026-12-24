@@ -31,16 +31,16 @@ use iroh_blobs::{
     BlobFormat, BlobsProtocol, Hash, HashAndFormat,
     api::{
         Store, TempTag,
-        blobs::{AddPathOptions, ExportMode, ExportOptions, ImportMode},
-        downloader::{DownloadProgressItem, Shuffled},
+        blobs::{AddPathOptions, AddProgressItem, ExportMode, ExportOptions, ImportMode},
+        remote::GetProgressItem,
     },
     format::collection::Collection,
     provider::events::{AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage},
-    store::fs::FsStore,
+    store::{GcConfig, fs::FsStore, fs::options::Options as StoreOptions},
 };
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::net::{self, Node};
 
@@ -51,6 +51,13 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const MAX_FRAME: usize = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Kommt so lange nichts an, gilt die Verbindung als tot und wird neu aufgebaut.
+const STALL_TIMEOUT: Duration = Duration::from_secs(15);
+/// Höchstens so oft wird der Fortschritt an die Oberfläche gemeldet.
+const EMIT_EVERY: Duration = Duration::from_millis(150);
+/// So oft räumt der Blob-Speicher Daten weg, die kein Transfer mehr braucht.
+const GC_INTERVAL: Duration = Duration::from_secs(60);
+const CANCELLED: &str = "Abgebrochen";
 
 fn err(e: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("{e:#}")
@@ -78,6 +85,8 @@ enum Request {
     Text { text: String },
     Ping,
     Bye,
+    /// Eine Seite hat die Übertragung abgebrochen (oder konnte sie nicht speichern).
+    Cancel { hash: Hash },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,6 +144,8 @@ pub struct SessionView {
     pub peer: Option<Peer>,
     /// Verbindung gerade unterbrochen (wird automatisch wiederhergestellt).
     pub reconnecting: bool,
+    /// Weg zur Gegenstelle: "direct" (schnell) oder "relay".
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -309,6 +320,11 @@ struct Session {
 struct Transfer {
     view: TransferView,
     hash: Option<Hash>,
+    last_emit: Instant,
+}
+
+fn is_finished(state: TransferState) -> bool {
+    matches!(state, TransferState::Done | TransferState::Failed)
 }
 
 pub struct Engine {
@@ -326,7 +342,10 @@ pub struct Engine {
 
 impl Engine {
     pub async fn start(node: Node, data_dir: &Path, role: Role, me: Peer, download_dir: PathBuf) -> Result<Arc<Self>> {
-        let store = FsStore::load(data_dir.join("blobs")).await.map_err(err)?;
+        let blob_dir = data_dir.join("blobs");
+        let mut options = StoreOptions::new(&blob_dir);
+        options.gc = Some(GcConfig { interval: GC_INTERVAL, add_protected: None });
+        let store = FsStore::load_with_opts(blob_dir.join("blobs.db"), options).await.map_err(err)?;
         let (events, _) = broadcast::channel(512);
         let core = Arc::new(Self {
             node,
@@ -341,8 +360,9 @@ impl Engine {
             events,
         });
 
-        // Alte, nie abgeholte Angebote aufräumen.
+        // Reste früherer Läufe freigeben (Übertragungen überleben keinen Neustart).
         let _ = core.blobs().tags().delete_prefix("out-").await;
+        let _ = core.blobs().tags().delete_prefix("in-").await;
 
         let blobs = BlobsProtocol::new(core.blobs(), Some(core.blob_access()));
         let ctl = CtlHandler(Arc::downgrade(&core));
@@ -397,6 +417,7 @@ impl Engine {
                 connected: true,
                 peer: Some(s.peer.clone()),
                 reconnecting: s.conn.as_ref().is_none_or(|c| c.close_reason().is_some()),
+                path: s.conn.as_ref().filter(|c| c.close_reason().is_none()).and_then(net::path_kind),
             },
             None => SessionView::default(),
         }
@@ -424,6 +445,21 @@ impl Engine {
         match &s.conn {
             Some(c) if c.close_reason().is_none() => Ok(c.clone()),
             _ => bail!("Verbindung wird wiederhergestellt"),
+        }
+    }
+
+    /// Wartet kurz, falls die Verbindung gerade neu aufgebaut wird.
+    async fn wait_conn(&self, id: u64) -> Result<Connection> {
+        let started = Instant::now();
+        loop {
+            if !self.is_active(id) {
+                bail!(CANCELLED);
+            }
+            match self.current_conn() {
+                Ok(conn) => return Ok(conn),
+                Err(e) if started.elapsed() > Duration::from_secs(90) || self.peer_id().is_none() => return Err(e),
+                Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+            }
         }
     }
 
@@ -499,6 +535,7 @@ impl Engine {
     pub async fn end_session(&self, notify: bool) {
         let old = self.session.lock().unwrap().take();
         let Some(old) = old else { return };
+        self.fail_unfinished("Sitzung beendet").await;
         if let Some(conn) = old.conn {
             if notify {
                 let _ = tokio::time::timeout(Duration::from_secs(3), request(&conn, &Request::Bye)).await;
@@ -511,7 +548,7 @@ impl Engine {
 
     /// Host: eingehendes Hello. Neue Kopplung ersetzt die alte; Wiederverbinden desselben
     /// Geräts übernimmt die neue Verbindung.
-    fn accept_hello(&self, conn: &Connection, peer: Peer, addr: EndpointAddr) -> Response {
+    async fn accept_hello(&self, conn: &Connection, peer: Peer, addr: EndpointAddr) -> Response {
         if self.role != Role::Host {
             return Response::Error { message: "Dieses Gerät nimmt keine Kopplung an".into() };
         }
@@ -541,6 +578,7 @@ impl Engine {
             replaced
         };
         if let Some(old) = replaced {
+            self.fail_unfinished("Sitzung beendet").await;
             self.node.log(format!("{old} wurde durch {} ersetzt", peer.name));
         }
         self.node.log(format!("Gekoppelt mit {}", peer.name));
@@ -551,7 +589,7 @@ impl Engine {
     async fn handle(self: &Arc<Self>, conn: &Connection, req: Request) -> Response {
         let from_peer = self.peer_id() == Some(conn.remote_id());
         match req {
-            Request::Hello { peer, addr } => self.accept_hello(conn, peer, addr),
+            Request::Hello { peer, addr } => self.accept_hello(conn, peer, addr).await,
             _ if !from_peer => Response::Error { message: "Nicht gekoppelt".into() },
             Request::Ping => Response::Ok,
             Request::Bye => {
@@ -567,6 +605,10 @@ impl Engine {
             }
             Request::Offer { hash, label, files, bytes } => {
                 self.touch();
+                // Wiederholtes Angebot (Antwort ging verloren): nicht doppelt laden.
+                if self.unfinished(Some(hash)).iter().any(|(_, d, _)| *d == Direction::Receive) {
+                    return Response::Ok;
+                }
                 let id = self.new_transfer(Direction::Receive, label, files, bytes, TransferState::Waiting, Some(hash));
                 tokio::spawn(receive(self.clone(), id, hash, conn.remote_id()));
                 Response::Ok
@@ -577,6 +619,13 @@ impl Engine {
                     v.done = done.min(v.bytes);
                     v.state = TransferState::Running;
                 });
+                Response::Ok
+            }
+            Request::Cancel { hash } => {
+                for (id, _, _) in self.unfinished(Some(hash)) {
+                    self.fail(id, "Von der Gegenstelle abgebrochen");
+                }
+                self.release(hash).await;
                 Response::Ok
             }
             Request::Received { hash } => {
@@ -596,53 +645,100 @@ impl Engine {
     fn new_transfer(&self, direction: Direction, label: String, files: u32, bytes: u64, state: TransferState, hash: Option<Hash>) -> u64 {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let view = TransferView { id, direction, label, files, bytes, done: 0, state, error: None, saved_to: None };
-        self.transfers.lock().unwrap().insert(id, Transfer { view: view.clone(), hash });
+        self.transfers.lock().unwrap().insert(id, Transfer { view: view.clone(), hash, last_emit: Instant::now() });
         self.emit(Event::Transfer { transfer: view });
         id
     }
 
+    /// Ändert eine laufende Übertragung. Fertige und gescheiterte bleiben, wie sie sind.
     fn update(&self, id: u64, f: impl FnOnce(&mut TransferView)) {
         let view = {
             let mut transfers = self.transfers.lock().unwrap();
             let Some(t) = transfers.get_mut(&id) else { return };
+            if is_finished(t.view.state) {
+                return;
+            }
+            let before = t.view.state;
             f(&mut t.view);
+            // Reine Fortschrittsschritte gedrosselt weiterreichen.
+            if t.view.state == before && t.last_emit.elapsed() < EMIT_EVERY {
+                return;
+            }
+            t.last_emit = Instant::now();
             t.view.clone()
         };
         self.emit(Event::Transfer { transfer: view });
     }
 
-    fn update_by_hash(&self, direction: Direction, hash: Hash, f: impl FnOnce(&mut TransferView)) {
-        let id = self
-            .transfers
-            .lock()
-            .unwrap()
-            .values()
-            .find(|t| t.view.direction == direction && t.hash == Some(hash) && t.view.state != TransferState::Done)
-            .map(|t| t.view.id);
-        if let Some(id) = id {
-            self.update(id, f);
-        }
+    fn fail(&self, id: u64, reason: &str) {
+        self.update(id, |v| {
+            v.state = TransferState::Failed;
+            v.error = Some(reason.to_string());
+        });
     }
 
-    fn has_running_transfers(&self) -> bool {
-        self.transfers.lock().unwrap().values().any(|t| {
-            matches!(
-                t.view.state,
-                TransferState::Preparing | TransferState::Waiting | TransferState::Running | TransferState::Retrying
-            )
-        })
-    }
-
-    pub fn clear_finished(&self) {
+    /// Noch laufende Übertragungen, wahlweise nur die zu einem Hash.
+    fn unfinished(&self, hash: Option<Hash>) -> Vec<(u64, Direction, Option<Hash>)> {
         self.transfers
             .lock()
             .unwrap()
-            .retain(|_, t| !matches!(t.view.state, TransferState::Done | TransferState::Failed));
+            .values()
+            .filter(|t| !is_finished(t.view.state) && (hash.is_none() || t.hash == hash))
+            .map(|t| (t.view.id, t.view.direction, t.hash))
+            .collect()
+    }
+
+    fn is_active(&self, id: u64) -> bool {
+        self.transfers.lock().unwrap().get(&id).is_some_and(|t| !is_finished(t.view.state))
+    }
+
+    /// Gibt die Daten einer Übertragung im Blob-Speicher frei.
+    async fn release(&self, hash: Hash) {
+        let _ = self.blobs().tags().delete(format!("out-{hash}")).await;
+        let _ = self.blobs().tags().delete(format!("in-{hash}")).await;
+    }
+
+    async fn fail_unfinished(&self, reason: &str) {
+        for (id, _, hash) in self.unfinished(None) {
+            self.fail(id, reason);
+            if let Some(hash) = hash {
+                self.release(hash).await;
+            }
+        }
+    }
+
+    /// Bricht eine Übertragung ab und sagt der Gegenstelle Bescheid.
+    pub async fn cancel(&self, id: u64) {
+        let hash = self.transfers.lock().unwrap().get(&id).and_then(|t| t.hash);
+        if !self.is_active(id) {
+            return;
+        }
+        self.fail(id, CANCELLED);
+        if let Some(hash) = hash {
+            self.release(hash).await;
+            if let Ok(conn) = self.current_conn() {
+                let _ = request(&conn, &Request::Cancel { hash }).await;
+            }
+        }
+    }
+
+    fn update_by_hash(&self, direction: Direction, hash: Hash, f: impl Fn(&mut TransferView)) {
+        for (id, d, _) in self.unfinished(Some(hash)) {
+            if d == direction {
+                self.update(id, &f);
+            }
+        }
+    }
+
+    pub fn clear_finished(&self) {
+        self.transfers.lock().unwrap().retain(|_, t| !is_finished(t.view.state));
     }
 
     /// Dateien/Ordner an das verbundene Gerät schicken.
     pub async fn send(self: &Arc<Self>, sources: Vec<Source>) -> Result<u64> {
-        self.current_conn()?;
+        if self.peer_id().is_none() {
+            bail!("Kein Gerät verbunden");
+        }
         let items = collect_items(&sources)?;
         let files = items.len() as u32;
         let bytes: u64 = items
@@ -663,10 +759,7 @@ impl Engine {
         let me = self.clone();
         tokio::spawn(async move {
             if let Err(e) = me.prepare_and_offer(id, items, label, files, bytes).await {
-                me.update(id, |v| {
-                    v.state = TransferState::Failed;
-                    v.error = Some(format!("{e:#}"));
-                });
+                me.fail(id, &format!("{e:#}"));
             }
         });
         Ok(id)
@@ -675,28 +768,32 @@ impl Engine {
     async fn prepare_and_offer(&self, id: u64, items: Vec<Item>, label: String, files: u32, bytes: u64) -> Result<()> {
         let mut tags: Vec<TempTag> = Vec::with_capacity(items.len());
         let mut entries = Vec::with_capacity(items.len());
+        let mut prepared = 0u64;
         for item in items {
-            let (name, tag) = match item {
-                Item::Path { path, name, .. } => {
-                    let tag = self
+            if !self.is_active(id) {
+                bail!(CANCELLED);
+            }
+            let (name, size, tag) = match item {
+                Item::Path { path, name, size } => {
+                    let progress = self
                         .blobs()
                         .blobs()
-                        .add_path_with_opts(AddPathOptions { path, format: BlobFormat::Raw, mode: ImportMode::TryReference })
-                        .temp_tag()
-                        .await
-                        .map_err(err)?;
-                    (name, tag)
+                        .add_path_with_opts(AddPathOptions { path, format: BlobFormat::Raw, mode: ImportMode::TryReference });
+                    let tag = self.follow_import(id, prepared, progress.stream().await).await?;
+                    (name, size, tag)
                 }
                 #[cfg(unix)]
-                Item::Fd { fd, name, .. } => {
+                Item::Fd { fd, name, size } => {
                     use std::os::fd::FromRawFd;
                     // SAFETY: Kotlin übergibt uns einen eigens abgelösten (detached) Deskriptor.
                     let file = unsafe { std::fs::File::from_raw_fd(fd) };
                     let stream = file_stream(tokio::fs::File::from_std(file));
-                    let tag = self.blobs().blobs().add_stream(stream).await.temp_tag().await.map_err(err)?;
-                    (name, tag)
+                    let progress = self.blobs().blobs().add_stream(stream).await;
+                    let tag = self.follow_import(id, prepared, progress.stream().await).await?;
+                    (name, size, tag)
                 }
             };
+            prepared += size;
             entries.push((name, tag.hash()));
             tags.push(tag);
             self.touch();
@@ -713,13 +810,48 @@ impl Engine {
                 t.hash = Some(hash);
             }
         }
-        self.update(id, |v| v.state = TransferState::Waiting);
-        let conn = self.current_conn()?;
-        match request(&conn, &Request::Offer { hash, label, files, bytes }).await? {
-            Response::Ok => Ok(()),
-            Response::Error { message } => bail!("{message}"),
-            Response::Welcome { .. } => bail!("Unerwartete Antwort"),
+        self.update(id, |v| {
+            v.done = 0;
+            v.state = TransferState::Waiting;
+        });
+        let offer = Request::Offer { hash, label, files, bytes };
+        let mut attempt = 0;
+        loop {
+            let conn = self.wait_conn(id).await?;
+            match request(&conn, &offer).await {
+                Ok(Response::Ok) => return Ok(()),
+                Ok(Response::Error { message }) => bail!("{message}"),
+                Ok(Response::Welcome { .. }) => bail!("Unerwartete Antwort"),
+                Err(e) if attempt >= 3 => return Err(e),
+                Err(_) => attempt += 1,
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+
+    /// Verfolgt das Aufnehmen einer Datei (bei großen Dateien dauert die Prüfsumme).
+    async fn follow_import(
+        &self,
+        id: u64,
+        before: u64,
+        stream: impl n0_future::Stream<Item = AddProgressItem>,
+    ) -> Result<TempTag> {
+        let mut stream = std::pin::pin!(stream);
+        while let Some(item) = stream.next().await {
+            match item {
+                AddProgressItem::CopyProgress(n) | AddProgressItem::OutboardProgress(n) => {
+                    if !self.is_active(id) {
+                        bail!(CANCELLED);
+                    }
+                    self.touch();
+                    self.update(id, |v| v.done = (before + n).min(v.bytes));
+                }
+                AddProgressItem::Done(tag) => return Ok(tag),
+                AddProgressItem::Error(e) => return Err(e).context("Datei lässt sich nicht lesen"),
+                _ => {}
+            }
+        }
+        bail!("Aufnehmen der Datei abgebrochen")
     }
 
     pub async fn send_text(&self, text: String) -> Result<()> {
@@ -758,90 +890,116 @@ fn file_stream(file: tokio::fs::File) -> impl n0_future::Stream<Item = std::io::
     })
 }
 
-/// Empfang einer Collection: laden (mit Wiederholung, setzt nach Abbrüchen fort),
+/// Empfang einer Collection: laden (bei Abbruch oder Hänger neu verbinden und fortsetzen),
 /// danach in den Download-Ordner legen und dem Sender Bescheid geben.
 async fn receive(core: Arc<Engine>, id: u64, hash: Hash, from: EndpointId) {
-    let tag = format!("in-{hash}");
-    let _ = core.blobs().tags().set(&tag, HashAndFormat::hash_seq(hash)).await;
-    let downloader = core.blobs().downloader(core.node.endpoint());
-    let mut best = 0u64;
-    let mut last_report = Instant::now() - Duration::from_secs(10);
-    let mut attempt = 0u32;
+    let _ = core.blobs().tags().set(format!("in-{hash}"), HashAndFormat::hash_seq(hash)).await;
+
+    // Der Fortschritt geht nebenher an den Sender, damit er den Download nie aufhält.
+    let (report, reports) = watch::channel(0u64);
+    tokio::spawn(report_progress(Arc::downgrade(&core), hash, reports));
+
+    let mut pause = Duration::from_secs(1);
     loop {
-        if core.peer_id() != Some(from) {
-            core.update(id, |v| {
-                v.state = TransferState::Failed;
-                v.error = Some("Sitzung beendet".into());
-            });
+        if !core.is_active(id) {
             return;
         }
-        attempt += 1;
-        core.update(id, |v| v.state = if attempt == 1 { TransferState::Running } else { TransferState::Retrying });
-        let mut failed = false;
-        match downloader.download(HashAndFormat::hash_seq(hash), Shuffled::new(vec![from])).stream().await {
-            Ok(mut stream) => {
-                while let Some(item) = stream.next().await {
-                    match item {
-                        DownloadProgressItem::Progress(n) => {
-                            core.touch();
-                            if n > best {
-                                best = n;
-                                core.update(id, |v| {
-                                    v.done = n.min(v.bytes);
-                                    v.state = TransferState::Running;
-                                });
-                                if last_report.elapsed() > Duration::from_secs(1) {
-                                    last_report = Instant::now();
-                                    if let Ok(conn) = core.current_conn() {
-                                        let _ = request(&conn, &Request::Progress { hash, done: n }).await;
-                                    }
-                                }
-                            }
-                        }
-                        DownloadProgressItem::Error(e) => {
-                            core.node.log(format!("Download-Fehler: {e:#}"));
-                            failed = true;
-                        }
-                        DownloadProgressItem::DownloadError => {
-                            core.node.log("Download abgebrochen");
-                            failed = true;
-                        }
-                        DownloadProgressItem::ProviderFailed { .. } => {
-                            core.node.log("Gegenstelle liefert gerade nicht");
-                            failed = true;
-                        }
-                        _ => {}
-                    }
-                }
-            }
+        if core.peer_id() != Some(from) {
+            core.fail(id, "Sitzung beendet");
+            return;
+        }
+        match fetch_once(&core, id, hash, from, &report).await {
+            Ok(()) => break,
             Err(e) => {
-                core.node.log(format!("Download startet nicht: {e:#}"));
-                failed = true;
+                core.node.log(format!("Übertragung unterbrochen, neuer Versuch: {e:#}"));
+                core.update(id, |v| v.state = TransferState::Retrying);
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(Duration::from_secs(5));
             }
         }
-        if !failed {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
+    if !core.is_active(id) {
+        return;
     }
 
     match export(&core, hash).await {
         Ok(saved) => {
-            let _ = core.blobs().tags().delete(&tag).await;
             core.update(id, |v| {
                 v.done = v.bytes;
                 v.state = TransferState::Done;
                 v.saved_to = Some(saved.display().to_string());
             });
-            if let Ok(conn) = core.current_conn() {
-                let _ = request(&conn, &Request::Received { hash }).await;
+            core.release(hash).await;
+            deliver(&core, from, Request::Received { hash }).await;
+        }
+        Err(e) => {
+            core.fail(id, &format!("Speichern fehlgeschlagen: {e:#}"));
+            core.release(hash).await;
+            deliver(&core, from, Request::Cancel { hash }).await;
+        }
+    }
+}
+
+/// Schickt eine Meldung, bis sie angekommen ist oder die Sitzung endet.
+async fn deliver(core: &Engine, to: EndpointId, message: Request) {
+    for _ in 0..150 {
+        if core.peer_id() != Some(to) {
+            return;
+        }
+        if let Ok(conn) = core.current_conn() {
+            if request(&conn, &message).await.is_ok() {
+                return;
             }
         }
-        Err(e) => core.update(id, |v| {
-            v.state = TransferState::Failed;
-            v.error = Some(format!("Speichern fehlgeschlagen: {e:#}"));
-        }),
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
+}
+
+async fn report_progress(core: std::sync::Weak<Engine>, hash: Hash, mut reports: watch::Receiver<u64>) {
+    while reports.changed().await.is_ok() {
+        let done = *reports.borrow_and_update();
+        let Some(core) = core.upgrade() else { return };
+        if let Ok(conn) = core.current_conn() {
+            let _ = request(&conn, &Request::Progress { hash, done }).await;
+        }
+        drop(core);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Ein Ladeversuch auf einer eigenen Verbindung; setzt beim bereits Vorhandenen fort.
+async fn fetch_once(core: &Engine, id: u64, hash: Hash, from: EndpointId, report: &watch::Sender<u64>) -> Result<()> {
+    let content = HashAndFormat::hash_seq(hash);
+    let have = core.blobs().remote().local(content).await.map_err(err)?.local_bytes();
+    let conn = tokio::time::timeout(STALL_TIMEOUT, core.node.endpoint().connect(from, iroh_blobs::ALPN))
+        .await
+        .context("Zeitüberschreitung beim Verbinden")?
+        .map_err(err)?;
+    let mut stream = std::pin::pin!(core.blobs().remote().fetch(conn.clone(), content).stream());
+    let mut last_data = Instant::now();
+    let result = loop {
+        if !core.is_active(id) {
+            break Err(anyhow!(CANCELLED));
+        }
+        match tokio::time::timeout(Duration::from_millis(500), stream.next()).await {
+            Err(_) if last_data.elapsed() < STALL_TIMEOUT => {}
+            Err(_) => break Err(anyhow!("Seit {} s keine Daten", STALL_TIMEOUT.as_secs())),
+            Ok(Some(GetProgressItem::Progress(n))) => {
+                last_data = Instant::now();
+                core.touch();
+                core.update(id, |v| {
+                    v.done = (have + n).min(v.bytes);
+                    v.state = TransferState::Running;
+                });
+                report.send_replace(have + n);
+            }
+            Ok(Some(GetProgressItem::Done(_))) => break Ok(()),
+            Ok(Some(GetProgressItem::Error(e))) => break Err(err(e)),
+            Ok(None) => break Err(anyhow!("Datenstrom endete vorzeitig")),
+        }
+    };
+    conn.close(0u32.into(), b"done");
+    result
 }
 
 /// Legt alle Dateien der Collection im Download-Ordner ab; Rückgabe: Datei oder Ordner.
@@ -925,10 +1083,9 @@ impl ProtocolHandler for CtlHandler {
     }
 }
 
-/// Gast: hält die Verbindung am Leben und verbindet sich nach Abbrüchen neu.
+/// Gast: hält die Verbindung am Leben und verbindet sich nach Abbrüchen sofort neu.
 async fn guest_keepalive(core: std::sync::Weak<Engine>, generation: u64) {
     loop {
-        tokio::time::sleep(KEEPALIVE).await;
         let Some(core) = core.upgrade() else { return };
         let (conn, addr) = {
             let session = core.session.lock().unwrap();
@@ -937,54 +1094,66 @@ async fn guest_keepalive(core: std::sync::Weak<Engine>, generation: u64) {
                 _ => return,
             }
         };
-        let alive = match &conn {
-            Some(c) if c.close_reason().is_none() => request(c, &Request::Ping).await.is_ok(),
-            _ => false,
-        };
-        if alive {
+        if let Some(conn) = conn.filter(|c| c.close_reason().is_none()) {
+            tokio::select! {
+                _ = conn.closed() => {}
+                _ = tokio::time::sleep(KEEPALIVE) => {
+                    if request(&conn, &Request::Ping).await.is_err() {
+                        conn.close(0u32.into(), b"stale");
+                    }
+                }
+            }
             continue;
         }
         core.emit_session();
-        let Some(addr) = addr else { continue };
-        if let Ok((conn, peer)) = core.dial(&addr).await {
-            let still_same = {
-                let mut session = core.session.lock().unwrap();
-                match session.as_mut() {
-                    Some(s) if s.generation == generation => {
-                        s.conn = Some(conn.clone());
-                        s.peer = peer;
-                        true
-                    }
-                    _ => false,
+        let Some(addr) = addr else { return };
+        let Ok((conn, peer)) = core.dial(&addr).await else {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            continue;
+        };
+        let still_same = {
+            let mut session = core.session.lock().unwrap();
+            match session.as_mut() {
+                Some(s) if s.generation == generation => {
+                    s.conn = Some(conn.clone());
+                    s.peer = peer;
+                    true
                 }
-            };
-            if !still_same {
-                conn.close(0u32.into(), b"stale");
-                return;
+                _ => false,
             }
-            tokio::spawn(serve_connection(Arc::downgrade(&core), conn));
-            core.node.log("Verbindung wiederhergestellt");
-            core.emit_session();
+        };
+        if !still_same {
+            conn.close(0u32.into(), b"stale");
+            return;
         }
+        tokio::spawn(serve_connection(Arc::downgrade(&core), conn));
+        core.node.log("Verbindung wiederhergestellt");
+        core.emit_session();
     }
 }
 
-/// Beendet Sitzungen nach Inaktivität.
+/// Beendet Sitzungen nach Inaktivität. Laufende Übertragungen melden laufend Aktivität;
+/// eine, die 5 Minuten lang gar nicht vorankommt, hält die Sitzung nicht mehr offen.
 async fn watchdog(core: std::sync::Weak<Engine>) {
+    let mut path = None;
     loop {
-        tokio::time::sleep(Duration::from_secs(15)).await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
         let Some(core) = core.upgrade() else { return };
+        // Der Weg kann sich im Lauf der Sitzung ändern (Relay → direkt und zurück).
+        let now = core.session_view().path;
+        if now != path {
+            path = now;
+            core.emit_session();
+        }
         let idle = core
             .session
             .lock()
             .unwrap()
             .as_ref()
             .is_some_and(|s| s.last_activity.elapsed() > IDLE_TIMEOUT);
-        if idle && !core.has_running_transfers() {
+        if idle {
             core.node.log("Sitzung nach 5 Minuten ohne Aktivität beendet");
             core.end_session(true).await;
-        } else if core.has_running_transfers() {
-            core.touch();
         }
     }
 }

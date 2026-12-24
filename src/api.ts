@@ -7,6 +7,7 @@ export type SessionView = {
   connected: boolean;
   peer: Peer | null;
   reconnecting: boolean;
+  path: "direct" | "relay" | null;
 };
 
 export type TransferState = "preparing" | "waiting" | "running" | "retrying" | "done" | "failed";
@@ -55,6 +56,7 @@ export const api = {
   disconnect: () => invoke<void>("disconnect"),
   sendFiles: (paths: string[]) => invoke<number>("send_files", { paths }),
   sendText: (text: string) => invoke<void>("send_text", { text }),
+  cancel: (id: number) => invoke<void>("cancel_transfer", { id }),
   clearFinished: () => invoke<void>("clear_finished"),
   setDownloadDir: (dir: string | null) => invoke<string>("set_download_dir", { dir }),
   setLanguage: (language: string | null) => invoke<void>("set_language", { language }),
@@ -79,6 +81,7 @@ declare global {
     BeamLinkAndroid?: {
       pickFiles: () => void;
       ready: () => void;
+      setStatus: (connected: boolean, text: string) => void;
     };
     __beamlinkFiles?: (files: SharedFile[]) => void;
     __beamlinkText?: (text: string) => void;
@@ -88,6 +91,8 @@ declare global {
 export const android = {
   available: () => typeof window.BeamLinkAndroid !== "undefined",
   pickFiles: () => window.BeamLinkAndroid?.pickFiles(),
+  /** Benachrichtigung aktualisieren; solange verbunden, bleibt das Gerät wach. */
+  setStatus: (connected: boolean, text: string) => window.BeamLinkAndroid?.setStatus(connected, text),
   /** Meldet bereit; Kotlin schickt dann noch wartende geteilte Dateien. */
   listen(cb: (files: SharedFile[]) => void) {
     window.__beamlinkFiles = cb;

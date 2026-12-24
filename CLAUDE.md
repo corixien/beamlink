@@ -76,7 +76,16 @@ Windows- und Android-App, die Dateien beliebiger Größe direkt (P2P) zwischen P
 - Gerätetest 19.12. (installierte Release-Versionen): Koppeln per Code, Text in beide Richtungen (landet in der Zwischenablage), Dateien PC→Handy (`Download/BeamLink`) und Handy→PC (`Downloads`) mit gleicher Prüfsumme, 5-Min.-Timeout, Vordergrunddienst, Dateiauswahl über die Brücke
 - Installieren unter Windows aus Claude heraus nur über ein echtes Terminal (`run_in_terminal`): Aus der App-Shell gestartete Installer landen im virtualisierten `%LOCALAPPDATA%` der Claude-App
 - Release-Builds: `pnpm tauri build` (Installer `src-tauri/target/release/bundle/nsis/BeamLink_<version>_x64-setup.exe`, Installation still mit `/S`), `pnpm tauri android build --target aarch64 --apk` (APK `gen/android/app/build/outputs/apk/universal/release/`)
-- Offen: einmal blieb Handy→PC (20 MB, Handy-WLAN 192.168.86.x, PC 192.168.87.x) nach 64 KiB hängen, danach mit 3 MB nicht reproduzierbar; Gerätename auf Samsung nur Modellnummer (SM-S916B)
+
+## Robustheit (Version 0.2.0)
+- Empfang lädt auf eigener Verbindung (`fetch_once`): 15 s ohne Daten = tot, neu verbinden und fortsetzen. Fortschritt geht über einen Nebentask an den Sender, `Received`/`Cancel` werden wiederholt, bis sie ankommen
+- Beide Seiten können abbrechen (`Request::Cancel`, Befehl `cancel_transfer`); Sitzungsende setzt offene Übertragungen auf „Fehlgeschlagen“
+- Blob-Speicher mit GC (60 s); externe Dateien (Originale, Empfangenes) löscht iroh-blobs dabei nicht
+- UI: Tempo, Restzeit, Prozent (auch beim Vorbereiten), Anzeige Direkt/Relay. Android: Wake-/WiFi-Lock während der Sitzung (`setStatus` der Brücke), Gerätename aus `Settings.Global.device_name`
+- BBR3 (noq 1.7) getestet und verworfen: über das Relay um Größenordnungen langsamer
+- `tests/slowlink.rs`: lokales Relay hinter gedrosseltem Proxy (Kappen, Funkloch, Abbrechen, Trennen), ohne Internetlast
+- `src-tauri/target` wächst schnell auf Dutzende GB → gelegentlich `cargo clean`
+- Offen: Tunnel-URL wechselt je Start (fester Name bräuchte Konto + Domain)
 
 ## Konventionen
 - Keine Secrets im Repo (Keystore, Passwörter nur lokal oder als GitHub-Secrets)

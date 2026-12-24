@@ -46,7 +46,7 @@ impl AppState {
                 let key = net::load_or_create_key(&self.data_dir.join("device.key"))?;
                 let node = spawn_node(key).await?;
                 let role = if cfg!(mobile) { Role::Guest } else { Role::Host };
-                Engine::start(node, &self.data_dir, role, me(), self.download_dir()).await
+                Engine::start(node, &self.data_dir, role, me(&self.data_dir), self.download_dir()).await
             })
             .await
             .map_err(|e| format!("{e:#}"))
@@ -70,14 +70,20 @@ fn default_download_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn me() -> Peer {
+fn me(data_dir: &Path) -> Peer {
     if cfg!(target_os = "android") {
-        let name = ["ro.product.vendor.marketname", "ro.product.marketname", "ro.product.model"]
-            .iter()
-            .find_map(|prop| {
-                let out = std::process::Command::new("getprop").arg(prop).output().ok()?;
-                let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                (!value.is_empty()).then_some(value)
+        // Der Name aus den Android-Einstellungen (schreibt MainActivity), sonst die Modellbezeichnung.
+        let chosen = std::fs::read_to_string(data_dir.join("device_name"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let name = chosen
+            .or_else(|| {
+                ["ro.product.vendor.marketname", "ro.product.marketname", "ro.product.model"].iter().find_map(|prop| {
+                    let out = std::process::Command::new("getprop").arg(prop).output().ok()?;
+                    let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    (!value.is_empty()).then_some(value)
+                })
             })
             .unwrap_or_else(|| "Android".into());
         return Peer { name, platform: "android".into() };
@@ -134,7 +140,7 @@ async fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
     Ok(AppInfo {
         role: if cfg!(mobile) { "guest" } else { "host" },
         platform: std::env::consts::OS,
-        device: me(),
+        device: me(&state.data_dir),
         download_dir: state.download_dir().display().to_string(),
         custom_download_dir: settings.download_dir.is_some(),
         language: settings.language,
@@ -204,6 +210,12 @@ async fn send_files(state: State<'_, AppState>, paths: Vec<String>) -> Result<u6
 async fn send_text(state: State<'_, AppState>, text: String) -> Result<(), String> {
     let engine = state.engine().await?;
     engine.send_text(text).await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn cancel_transfer(state: State<'_, AppState>, id: u64) -> Result<(), String> {
+    state.engine().await?.cancel(id).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -380,6 +392,7 @@ pub fn run() {
             disconnect,
             send_files,
             send_text,
+            cancel_transfer,
             clear_finished,
             set_download_dir,
             set_language,
